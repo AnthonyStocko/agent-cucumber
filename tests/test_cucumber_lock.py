@@ -76,4 +76,6 @@ def test_read_only_commands_and_main_wiring():
         main = f.read()
     assert "cucumber_lock.acquire(args.client_name" in main and "sys.exit(3)" in main
     with open(os.path.join(root, "app.py"), encoding="utf-8") as f:
-        assert "render_lock_banner(client)" in f.read()
+        app = f.read()
+    # Onglet Cucumber : bandeau « run en cours » rafraîchi (verrou de main.py), bouton Générer désactivé pendant le run
+    assert "render_running_run(client)" in app and "cucumber_lock.holder(ctx[\"client\"])" in app

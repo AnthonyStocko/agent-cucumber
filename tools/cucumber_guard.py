@@ -7,6 +7,11 @@ suite est lancée deux fois de suite (CUCUMBER_GUARD_RUNS) : une donnée créée
 Sinon — ou si l'agent ne peut pas lancer de run complet — les corrections sont annulées automatiquement (commit
 d'annulation dans le worktree : fichiers remis à leur état d'avant les corrections), le patch n'en contient rien, et
 le bilan l'explique (imports/<n>/garde_fou.md, etat.json « garde_fou »).
+
+Run complet NON OBTENU (empêchement d'environnement : copie de référence invalidée par un déploiement Studio, base ou
+Jenkins injoignables…) : rien ne prouve une régression, les corrections sont GARDÉES et le garde-fou est « en
+attente » : rejoué au prochain lancement (marqueur garde_fou_debut conservé). Canson, 02/12/2026 : correction PTS
+prouvée (lot 8 pertinent) annulée parce qu'EPO-2804 avait invalidé la copie.
 """
 import os
 from datetime import datetime
@@ -38,7 +43,8 @@ def verdict(reference: dict, run: dict) -> dict:
     out = {"ok": False, "avant": len(before), "apres": len(after), "nouveaux": sorted(after - before),
            "corriges": sorted(before - after), "import": run.get("numero"), "build": run.get("build", "")}
     if run.get("erreur") or run.get("non_analyse"):
-        return {**out, "apres": None, "motif": f"run complet non obtenu : {run.get('erreur') or run['non_analyse']}"}
+        return {**out, "apres": None, "non_obtenu": True,
+                "motif": f"run complet non obtenu : {run.get('erreur') or run['non_analyse']}"}
     if not run.get("run_complet"):
         return {**out, "motif": "le run lancé n'est pas un run complet de la suite active (filtre de tags partiel)"}
     if run.get("ecart_console"):
@@ -77,7 +83,7 @@ def revert(worktree: str, start: str, reason: str) -> list:
 
 def report_markdown(result: dict) -> str:
     lines = [f"# Garde-fou de non-régression — corrections de l'import n° {result['reference']}", "",
-             f"- Décision : **{'corrections livrées' if result['ok'] else 'corrections annulées'}** — "
+             f"- Décision : **{'corrections livrées' if result['ok'] else 'corrections gardées, garde-fou en attente du prochain lancement' if result.get('en_attente') else 'corrections annulées'}** — "
              f"{result['motif']}",
              f"- Règle : chaque run complet lancé par l'agent après les corrections compte strictement moins "
              f"d'échecs que le run de référence ({result['avant']}) et aucun nouvel échec ; "
@@ -125,11 +131,15 @@ def guard(state: dict, reference: dict, worktree: str, start: str, launch, impor
         else:
             result.update(ok=True, motif=f"{wanted} run(s) complet(s) : " + " ; ".join(r["motif"]
                                                                                     for r in result["runs"]))
-    if not result["ok"]:
+    if not result["ok"] and result["runs"] and result["runs"][-1].get("non_obtenu"):
+        result["en_attente"] = True
+        log(f"[GARDE-FOU] ⏸ Corrections GARDÉES, garde-fou en attente (rejoué au prochain lancement) : "
+            f"{result['motif']}")
+    elif not result["ok"]:
         result["annules"] = revert(worktree, start, result["motif"])
         log(f"[GARDE-FOU] ⛔ Corrections annulées ({len(result['annules'])} fichier(s) remis) : {result['motif']}")
     state.setdefault("garde_fou", []).append({k: v for k, v in result.items() if k != "runs"}
-                                             | {"runs": [{k: r[k] for k in ("ok", "motif", "avant", "apres", "import")}
+                                             | {"runs": [{k: r.get(k) for k in ("ok", "motif", "avant", "apres", "import")}
                                                          for r in result["runs"]]})
     if imports_folder:
         _write_text(os.path.join(imports_folder, REPORT), report_markdown(result))

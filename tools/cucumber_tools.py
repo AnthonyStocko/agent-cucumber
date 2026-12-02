@@ -2779,7 +2779,7 @@ def _squashed_patch(worktree: str, base: str, output: str, client_name: str = ""
             return False
         delivered = _git_env(worktree, env, "diff-index", "--cached", "--name-only", "-z", base).stdout.decode(
             "utf-8", "replace").split("\0")
-        if [d for d in delivered if d] == ["A_REVOIR.md"]:
+        if delivered and set(d for d in delivered if d) <= {"A_REVOIR.md", "CORRECTIFS.md"}:
             print("[CUCUMBER] Patch : aucune modification de test nouvelle par rapport à la branche (tout ce que "
                   "l'agent a écrit y est déjà) — seul le bilan A_REVOIR.md est livré. Lancer la correction du run "
                   "importé (bouton « Corriger les tests en échec ») pour obtenir de nouveaux correctifs.")
@@ -3277,6 +3277,57 @@ def studio_excerpt(original: str, customized: str, max_lines: int = DEFAULT_INLI
     return "\n".join(out)
 
 
+def studio_component_of(path: str) -> str:
+    """Nom du processus Studio d'un fichier « <processus>/customized.xml » ('' sinon)."""
+    parts = path.split("/")
+    return parts[-2] if len(parts) >= 2 and parts[-1] == "customized.xml" else ""
+
+
+def align_studio_on_database(inventory: dict, components: list, schema: str) -> dict:
+    """
+    Les tests s'exécutent sur la base : le processus Studio qui fait foi est celui DÉPLOYÉ dans la base des tests
+    (`components` : dernière version de kis_custom_process_version, [{nom, version, statut, xml, original}]), pas
+    le customized.xml du dépôt git (en retard ou en avance sur le déploiement : Canson, 02/12/2026, EPO-2803 déployé
+    avant d'être commité). Pour chaque customized.xml de l'inventaire : f["local"] pointe vers le XML déployé
+    (<client>/deployes/<processus>/customized.xml), f["local_git"] garde le fichier du dépôt, f["source_studio"]
+    dit d'où vient la version lue (« base <schéma> v<n> » ou « dépôt git : non déployé dans la base <schéma> »),
+    f["ecart_git"] si le dépôt diffère du déploiement. Sans composant lu (base injoignable) : rien ne change.
+    Renvoie {base, depot_seul, ecarts}.
+    """
+    summary = {"base": 0, "depot_seul": [], "ecarts": []}
+    deployed = {c["nom"]: c for c in components or [] if c.get("nom") and c.get("xml")}
+    if not deployed:
+        return summary
+    directory = os.path.join(cache_dir(inventory["client"]), "deployes")
+    shutil.rmtree(directory, ignore_errors=True)
+    norm = lambda text: "".join((text or "").split())  # noqa: E731
+    for spec in inventory["specifiques"]:
+        for f in spec["fichiers"]:
+            name = studio_component_of(f["path"])
+            if not name:
+                continue
+            git_path = f.get("local_git") or f.get("local", "")
+            f["local_git"] = git_path
+            component = deployed.get(name)
+            if not component:
+                f["source_studio"] = f"dépôt git : non déployé dans la base {schema}"
+                f["local"] = git_path
+                summary["depot_seul"].append(name)
+                continue
+            target = os.path.join(directory, name, "customized.xml")
+            _write_text(target, component["xml"])
+            if component.get("original"):
+                f["original_deploye"] = os.path.join(directory, name, "original.xml")
+                _write_text(f["original_deploye"], component["original"])
+            f["local"] = target
+            f["source_studio"] = f"base {schema} v{component.get('version', '?')}"
+            f["ecart_git"] = bool(git_path) and norm(_read_text_file(git_path)) != norm(component["xml"])
+            summary["base"] += 1
+            if f["ecart_git"]:
+                summary["ecarts"].append(f"{name} v{component.get('version', '?')}")
+    return summary
+
+
 def attach_studio_excerpts(inventory: dict, max_lines: int = DEFAULT_INLINE_STUDIO_LINES) -> int:
     """
     f["extrait_studio"] des customized.xml de chaque spécifique : fichier <client>/studio/<id>/<nom>.txt des
@@ -3299,7 +3350,10 @@ def attach_studio_excerpts(inventory: dict, max_lines: int = DEFAULT_INLINE_STUD
                 continue
             original = ""
             standard = f.get("standard", "")
-            if f.get("kind") == "override" and standard.startswith("original"):
+            if f.get("original_deploye") and os.path.exists(f["original_deploye"]):
+                # Processus lu dans la base des tests : sa référence est l'original déployé avec lui
+                original = _read_text_file(f["original_deploye"])
+            elif f.get("kind") == "override" and standard.startswith("original"):
                 repo_dir, ref = client_repos.get(f["repo"]), refs.get(f["repo"], {}).get("ref")
                 if repo_dir and ref:
                     original = _git(repo_dir, "show", f"{ref}:{f['path'][:-len('customized.xml')]}original.xml").stdout
@@ -3319,9 +3373,14 @@ def attach_studio_excerpts(inventory: dict, max_lines: int = DEFAULT_INLINE_STUD
             if not excerpt.strip():
                 continue
             target = os.path.join(directory, spec["id"], f["path"].replace("/", "__") + ".txt")
+            source = (f"version déployée lue dans la {f['source_studio']}, celle qu'exécutent les tests — elle fait "
+                      f"foi" + (" ; le customized.xml du dépôt git est différent : ne t'y fie pas"
+                                if f.get("ecart_git") else "")
+                      if str(f.get("source_studio", "")).startswith("base ") else f.get("source_studio", ""))
             _write_text(target, f"# Parties modifiées de {f['path']} ("
                                 + ("par rapport à " + standard.split(' (')[0] if original else "processus nouveau")
-                                + f") ; fichier complet : '{f['local']}'\n{excerpt}\n")
+                                + f") ; fichier complet : '{f['local']}'"
+                                + (f" ; {source}" if source else "") + f"\n{excerpt}\n")
             f["extrait_studio"] = target
             count += 1
     return count
@@ -3551,7 +3610,9 @@ def lot_block(specifics: list, inline_max: int = 0, inlined: set = frozenset(), 
         lines.append(f"- Fichiers ({spec['nb_fichiers']}, contenu à la version de référence) :")
         for f in spec["fichiers"]:
             detail = f"  - [{f['kind']}] '{f.get('local', f['path'])}'" + (
-                " (parties modifiées injectées plus bas)" if f.get("extrait_studio") in studio_here else "")
+                " (parties modifiées injectées plus bas)" if f.get("extrait_studio") in studio_here else "") + (
+                f" [{f['source_studio']}" + (" ; dépôt git différent, ne pas s'y fier" if f.get("ecart_git") else "")
+                + "]" if f.get("source_studio") else "")
             if f.get("diff"):
                 elements = ", ".join(f["diff"]["elements"]) or "—"
                 detail += f" — écart avec {f.get('standard', 'le Standard')} : {f['diff']['stat']} ; modifié : {elements}"

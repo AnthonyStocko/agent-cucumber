@@ -459,3 +459,16 @@ def test_objects_left_by_previous_runs_get_a_unique_code_hint():
     finally:
         sys.stdout, sys.stderr = saved
     assert "Aucun clear entre deux exécutions" in main.NO_INIT_BLOCK and "UNIQUES" in main.NO_INIT_BLOCK
+
+
+def test_running_run_describes_current_run_in_plain_words():
+    from datetime import datetime
+    holder = {"debut": "2026-12-01T14:04:47",
+              "commande": "--step generate-cucumber-client --specifics sp-a,sp-b --reprise"}
+    journal = ["[CUCUMBER] Lot 1 : vérification sur Jenkins (build 560)", "===== 14:07:41 relais 1, étape 2"]
+    run = cs.running_run(holder, {"sp-a": "EPO-2412 — Appairage", "sp-b": "EPO-2412 — Appairage"},
+                                      journal, now=datetime(2026, 12, 1, 15, 10, 0))
+    assert run == {"quoi": "EPO-2412 — Appairage", "duree": "1 h 05 min",
+                   "etape": "Lot 1 : vérification sur Jenkins (build 560)"}
+    assert cs.running_run({}, {}, journal) == {}
+    assert cs.running_run({"commande": "--init-only"}, {}, [])["quoi"] == "run d'initialisation"

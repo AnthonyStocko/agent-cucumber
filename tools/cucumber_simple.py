@@ -420,3 +420,29 @@ def client_no_init_warning(client_name: str) -> str:
     finally:
         db_tools.set_profile(previous)
     return no_init_warning(proof, target, schema)
+
+
+def running_run(holder: dict, labels: dict, journal_lines: list, now: datetime = None) -> dict:
+    """
+    Run en cours sur le client, en clair pour l'IHM : {quoi, duree, etape}. holder : verrou de main.py
+    (cucumber_lock.holder, {} si aucun run) ; labels : {id de spec: libellé} ; journal_lines : fin du journal du run.
+    """
+    if not holder:
+        return {}
+    command = holder.get("commande") or ""
+    match = re.search(r"--specifics\s+(\S+)", command)
+    names = list(dict.fromkeys(labels.get(i, i) for i in (match.group(1).split(",") if match else []) if i))
+    what = ", ".join(names) or ("run d'initialisation" if "--init-only" in command else "génération Cucumber")
+    try:
+        seconds = int(((now or datetime.now()) - datetime.fromisoformat(holder.get("debut") or "")).total_seconds())
+        duration = f"{seconds // 3600} h {seconds % 3600 // 60:02d} min" if seconds >= 3600 else f"{seconds // 60} min"
+    except ValueError:
+        duration = ""
+    step = ""
+    for line in reversed(journal_lines or []):
+        # Dernière ligne parlante : ni séparateur ni ligne du relais, sans le préfixe technique « [TAG] »
+        text = re.sub(r"^\[[^\]]+\]\s*", "", line.strip().strip("=").strip())
+        if text and not line.lstrip().startswith("====="):
+            step = text if len(text) <= 160 else text[:160].rsplit(" ", 1)[0] + "…"
+            break
+    return {"quoi": what, "duree": duration, "etape": step}

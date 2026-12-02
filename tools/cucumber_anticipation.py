@@ -331,20 +331,26 @@ def check_studio(components: list, resolver: Resolver) -> dict:
     return {"anomalies": anomalies, "non_verifies": unverified, "controles": checked}
 
 
-def studio_components(schema: str, column: str = "coalesce(nullif(customized_xml, ''), nullif(merged_xml, ''), original_xml)") -> list:
-    """Dernière version de chaque processus personnalisé de la base des tests (profil « cucumber » de db_tools)."""
+def studio_components(schema: str, column: str = "coalesce(nullif(customized_xml, ''), nullif(merged_xml, ''), original_xml)",
+                      with_original: bool = False) -> list:
+    """
+    Dernière version de chaque processus personnalisé de la base des tests (profil « cucumber » de db_tools) :
+    [{nom, version, statut, xml}] (+ « original » : original_xml déployé avec lui, si `with_original`).
+    """
     from agent_socle import db_tools
     previous = db_tools.set_profile("cucumber")
     try:
         with db_tools.readonly_connection(schema) as conn:
             rows = conn.exec_driver_sql(
                 "SELECT DISTINCT ON (component_name) component_name, version, status, "
-                f"{column} FROM kis_custom_process_version ORDER BY component_name, version DESC").fetchall()
+                f"{column}" + (", original_xml" if with_original else "")
+                + " FROM kis_custom_process_version ORDER BY component_name, version DESC").fetchall()
     except Exception:  # noqa: BLE001 - table absente ou base injoignable
         return []
     finally:
         db_tools.set_profile(previous)
-    return [{"nom": r[0], "version": r[1], "statut": r[2] or "", "xml": r[3] or ""} for r in rows]
+    return [{"nom": r[0], "version": r[1], "statut": r[2] or "", "xml": r[3] or "",
+             **({"original": r[4] or ""} if with_original else {})} for r in rows]
 
 
 def analyse_studio(components: list, client_repos: dict, client_ref: str, std=None, std_candidates_for=None,

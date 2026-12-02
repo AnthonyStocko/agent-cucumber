@@ -312,3 +312,22 @@ def test_guard_reverts_without_a_full_run_launched_by_the_agent(tmp_path):
     assert not result["ok"] and "CUCUMBER_AGENT_JENKINS" in result["motif"] and result["runs"] == []
     partial = cg.verdict(_analysis(10, "ABC"), _analysis(11, "A", full=False))
     assert not partial["ok"] and "run complet" in partial["motif"]
+
+
+def test_guard_keeps_the_corrections_when_the_full_run_is_not_obtained(tmp_path):
+    """Run complet non obtenu (copie invalidée par un déploiement Studio, base injoignable…) : aucune régression
+    prouvée, corrections GARDÉES et garde-fou en attente (Canson, 02/12/2026 : correction PTS annulée à tort)."""
+    worktree, start = _corrected(tmp_path)
+    state = {}
+    head = git(worktree, "rev-parse", "HEAD")
+    result = cg.guard(state, _analysis(10, "ABC"), worktree, start,
+                      lambda: {"erreur": "job CUCUMBER-CUSTOMER non lancé : copie de référence invalidée"},
+                      str(tmp_path), True, log=lambda m: None)
+    assert not result["ok"] and result["en_attente"] and result["annules"] == []
+    assert git(worktree, "rev-parse", "HEAD") == head and os.path.exists(os.path.join(worktree, "b.feature"))
+    assert state["garde_fou"][0]["en_attente"] and "non obtenu" in state["garde_fou"][0]["motif"]
+    assert "garde-fou en attente" in open(os.path.join(str(tmp_path), cg.REPORT), encoding="utf-8").read()
+    # Une vraie régression au 2e run, après un 1er run obtenu : toujours annulée
+    runs = iter([_analysis(11, "A"), _analysis(12, "AD")])
+    regressed = cg.guard({}, _analysis(10, "ABC"), worktree, start, lambda: next(runs), "", True, log=lambda m: None)
+    assert not regressed.get("en_attente") and regressed["annules"]

@@ -127,17 +127,36 @@ def environment_findings(fix: dict, scenarios: dict, server_log_check=None) -> t
     scénario, ou, à défaut, dans les logs serveur du run (`server_log_check(item, extrait)` → bool, relecture
     bornée en lecture seule). Renvoie ({tag: mise à jour du résultat}, [constats refusés, avec la raison]).
     """
+    return _proven_findings(fix, scenarios, server_log_check, "environnement", "environnement", ENVIRONMENT,
+                            "constat d'environnement")
+
+
+def defect_findings(fix: dict, scenarios: dict, server_log_check=None) -> tuple:
+    """
+    Défauts du code du client PROUVÉS d'une correction (restantes « defaut_code_prouve ») : même vérification de la
+    preuve que l'environnement (extrait retrouvé dans le journal ou les logs serveur du run). Renvoie
+    ({tag: mise à jour du résultat, statut « defaut_code »}, [refus, avec la raison]).
+    """
+    constats = [{"tag": e["tag"], "type": "defaut_code_prouve", "detail": e["cause"], "preuve": e["preuve"],
+                 "reactivation": e["reactivation"] or "réactiver quand le correctif décrit dans CORRECTIFS.md est livré"}
+                for e in parse_remaining(fix) if e["nature"] == "defaut_code_prouve"]
+    return _proven_findings({"constats": constats}, scenarios, server_log_check, "defaut_code_prouve",
+                            "defaut_code", CODE_DEFECT, "défaut du code client")
+
+
+def _proven_findings(fix: dict, scenarios: dict, server_log_check, kind: str, status: str, label: str,
+                     name: str) -> tuple:
     accepted, refused = {}, []
     for constat in fix.get("constats") or []:
-        if not isinstance(constat, dict) or str(constat.get("type", "")).strip().lower() != "environnement":
+        if not isinstance(constat, dict) or str(constat.get("type", "")).strip().lower() != kind:
             continue
         tag, proof = str(constat.get("tag", "")).strip(), str(constat.get("preuve", "")).strip()
         item = scenarios.get(tag)
         if not item:
-            refused.append(f"{tag or '(sans tag)'} : constat d'environnement sur un scénario inconnu du lot")
+            refused.append(f"{tag or '(sans tag)'} : {name} sur un scénario inconnu du lot")
             continue
         if len(_normalize(proof)) < MIN_PROOF_CHARS:
-            refused.append(f"{tag} : constat d'environnement sans extrait de preuve exploitable (une ligne exacte du "
+            refused.append(f"{tag} : {name} sans extrait de preuve exploitable (une ligne exacte du "
                            f"journal ou des logs serveur du run)")
             continue
         if _normalize(proof) in _normalize(item.get("journal", "")):
@@ -146,13 +165,24 @@ def environment_findings(fix: dict, scenarios: dict, server_log_check=None) -> t
             source = "logs serveur du run"
         else:
             refused.append(f"{tag} : extrait « {proof[:120]} » retrouvé ni dans le journal de l'exécution ni dans les "
-                           f"logs serveur du run — constat d'environnement refusé")
+                           f"logs serveur du run — {name} refusé")
             continue
         detail = " ".join(str(constat.get("detail", "")).split())[:200]
-        accepted[tag] = {"statut": "environnement", "preuve_verifiee": True,
+        accepted[tag] = {"statut": status, "preuve_verifiee": True,
                          "reactivation": " ".join(str(constat.get("reactivation", "")).split())[:300],
-                         "motif": f"{ENVIRONMENT} : {detail} — extrait vérifié ({source}) : « {proof[:200]} »"}
+                         "motif": f"{label} : {detail} — extrait vérifié ({source}) : « {proof[:200]} »"}
     return accepted, refused
+
+
+def workaround_lines(tag: str, entry: dict) -> list:
+    """Consigne de la correction suivante pour un défaut du code client prouvé, pas encore contourné."""
+    return [f"  ⚠️ DÉFAUT DU CODE DU CLIENT PROUVÉ : {entry.get('cause', '')}"
+            + (f" — preuve : « {entry['preuve'][:300]} »" if entry.get("preuve") else "")
+            + ". CONTOURNE CE DÉFAUT (règle 7, « contournement ») : même objectif métier, autres données réelles de "
+              "la copie qui ne passent pas par la branche défectueuse (prouvées en base), attendus inchangés, ligne "
+              "« # Contournement du défaut : … » au-dessus du scénario, champ « contournement » dans « corrections ». "
+              "Aucun contournement ne garde l'objectif du scénario : ne modifie rien et redis-le dans « restantes » "
+              "(nature « defaut_code_prouve »)."]
 
 
 def deployment_findings(fix: dict, scenarios: dict) -> tuple:
@@ -185,8 +215,12 @@ def deployment_findings(fix: dict, scenarios: dict) -> tuple:
 # « restantes » d'une correction : format structuré (nature, cause, preuve), ancien format accepté
 # ---------------------------------------------------------------------------
 REMAINING_NATURES = {"hors_test_prouvee": "Cause hors test prouvée",
+                     "defaut_code_prouve": "Défaut du code client prouvé",
                      "validation_humaine": "Validation humaine demandée",
                      "a_verifier": "À vérifier au prochain run"}
+# Défaut du code du client (Studio, règle, profil, code spécifique) prouvé par une ligne du run : le test le
+# contourne une fois (autres données réelles), le défaut va au rapport CORRECTIFS.md
+CODE_DEFECT = "Défaut du code client prouvé"
 _AGENT_TAG = re.compile(r"@agent_\w+")
 
 
@@ -229,11 +263,12 @@ def pending_corrections(fix: dict, tags: set = None) -> list:
     """
     Corrections identifiées mais non appliquées d'une réponse : [{tag, correction, preuve, cause}] (champ
     « correction_a_faire » des restantes, à défaut « Correction à faire : … » écrit dans la cause). Hors test
-    prouvé : jamais (rien à corriger dans le test).
+    prouvé ou défaut du code client prouvé : jamais (rien à corriger dans le test).
     """
     out = []
     for entry in parse_remaining(fix):
-        if entry["nature"] == "hors_test_prouvee" or (tags is not None and entry["tag"] not in tags):
+        if entry["nature"] in ("hors_test_prouvee", "defaut_code_prouve") or (
+                tags is not None and entry["tag"] not in tags):
             continue
         correction = entry.get("correction_a_faire", "")
         if not correction:

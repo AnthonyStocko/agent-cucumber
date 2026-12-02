@@ -49,6 +49,9 @@ CAUSES = {
                                                                    "déployé"),
     "deploiement": ("déploiement en retard sur le dépôt", "réactiver quand le code et les personnalisations "
                                                           "déployés sont à jour"),
+    # Défaut du code du client prouvé (ligne du run) que le test n'a pas pu contourner : détail dans CORRECTIFS.md
+    "defaut_code": ("défaut du code client prouvé, non contournable", "réactiver quand le correctif décrit dans "
+                                                                      "CORRECTIFS.md est livré et déployé"),
     # Choix de l'utilisateur : test en échec mis de côté pour être analysé plus tard (écran principal)
     "mis_de_cote": ("mis de côté par l'utilisateur pour analyse ultérieure",
                     "réactiver depuis l'onglet Cucumber (« État des tests ») une fois la cause analysée"),
@@ -58,7 +61,7 @@ CAUSES = {
                         "A_REVOIR.md"),
 }
 _STATUS_CAUSE = {"environnement": "environnement", "donnee_reference": "donnee_reference",
-                 "bug_applicatif": "bug_applicatif", "deploiement": "deploiement"}
+                 "bug_applicatif": "bug_applicatif", "deploiement": "deploiement", "defaut_code": "defaut_code"}
 
 
 def max_retract_pct() -> float:
@@ -135,15 +138,55 @@ def _expected_values(assertion: tuple) -> set:
     return set(_QUOTED.findall(text)) | {value for _, value in pairs if value}
 
 
-def expected_kept(old: dict, new: dict) -> bool:
+_RUN_VARIABLE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
+_RUN = "\x00RUN\x00"
+
+
+def setup_values(text: str) -> set:
+    """Valeurs données hors commentaires (entre guillemets ou en cellule de table) : données de mise en place."""
+    values = set()
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("|"):
+            values |= {c.strip() for c in stripped.strip("|").split("|") if c.strip()}
+        else:
+            values |= set(_QUOTED.findall(stripped))
+    return values
+
+
+def _as_run(assertion: tuple, literals: set) -> tuple:
+    """Assertion où les codes propres au run ($VARIABLE) et les `literals` qu'ils remplacent deviennent un jeton."""
+    def norm(value: str) -> str:
+        return _RUN if value in literals or _RUN_VARIABLE.match(value) else value
+    text, pairs = assertion
+    return (_QUOTED.sub(lambda m: f'"{norm(m.group(1))}"', text), {(h, norm(v)) for h, v in pairs})
+
+
+def _run_code_kept(old: tuple, now: list, given: set) -> bool:
+    """
+    Assertion gardée au code propre au run près : un code fixe (« SPEC-APPBLP-1 ») remplacé par la variable du run
+    qui le désigne (« $WMS_GROUP_PREPARATION_ORDER ») — même objet vérifié, l'attendu ne change pas. Le code fixe
+    doit rester dans la mise en place (`given`) : c'est la base du code propre au run.
+    """
+    missing = _expected_values(old) - set().union(*(_expected_values(a) for a in now))
+    if not missing or not missing <= given:
+        return False
+    return _kept(_as_run(old, missing), [_as_run(a, missing) for a in now])
+
+
+def expected_kept(old: dict, new: dict, given: set = frozenset()) -> bool:
     """
     Attendus conservés : chaque assertion (Then) d'avant est gardée telle quelle (colonnes ou lignes ajoutées
     permises), ou remplacée par des Then qui reprennent toutes ses valeurs attendues — contrôle passé dans un
-    step du projet par exemple. Une assertion sans valeur doit rester identique.
+    step du projet par exemple —, ou gardée au code propre au run près (_run_code_kept, `given` : valeurs de mise
+    en place de la feature corrigée). Une assertion sans valeur doit rester identique.
     """
     was, now = _assertions(old), _assertions(new)
     values_now = set().union(*(_expected_values(a) for a in now))
-    return all(_kept(a, now) or (_expected_values(a) and _expected_values(a) <= values_now) for a in was)
+    return all(_kept(a, now) or (_expected_values(a) and _expected_values(a) <= values_now)
+               or _run_code_kept(a, now, given) for a in was)
 
 
 def snapshot(worktree: str, files: list) -> dict:
@@ -161,6 +204,7 @@ def forbidden_changes(before: str, after: str, rel: str, allowed_removals=()) ->
     errors, old, new = [], scenario_blocks(before), scenario_blocks(after)
     forbidden_tags = set(FORBIDDEN_TAGS) | {a_revoir_tag()}
     background = background_steps(after)
+    given = setup_values(after)
     for key, (scenario, _) in old.items():
         if key not in new:
             # Scénario de mise en place devenu le Background de la feature (mêmes steps) : permis
@@ -178,7 +222,7 @@ def forbidden_changes(before: str, after: str, rel: str, allowed_removals=()) ->
         if len(now) < len(was):
             errors.append(f"{rel} / {scenario['titre']} : {len(was) - len(now)} assertion(s) (Then) retirée(s) — "
                           f"interdit, une assertion ne s'affaiblit pas")
-        elif not expected_kept(scenario, changed) and not any(line.strip().startswith(REALIGNED) and line.strip() != REALIGNED
+        elif not expected_kept(scenario, changed, given) and not any(line.strip().startswith(REALIGNED) and line.strip() != REALIGNED
                                     for line in block):
             errors.append(f"{rel} / {scenario['titre']} : valeur attendue modifiée sans justification par le code — "
                           f"ajoute « {REALIGNED} <fichier du code> » au-dessus du scénario, ou rétablis l'attendu")
@@ -325,7 +369,7 @@ def proof_status(cause: str, item: dict) -> tuple:
                        "une fois la mise en place corrigée ; " + logs)
     if cause == "bug_applicatif":
         return False, f"erreur serveur constatée, défaut produit déduit : le confirmer par la trace serveur ; {logs}"
-    if cause == "environnement" and item.get("preuve_verifiee"):
+    if cause in ("environnement", "defaut_code") and item.get("preuve_verifiee"):
         # Constat « environnement » d'une correction dont l'extrait a été retrouvé (console ou logs serveur du run)
         return True, ""
     if cause == "deploiement":

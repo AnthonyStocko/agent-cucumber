@@ -41,7 +41,7 @@ from tools import (cucumber_a_revoir,
     cucumber_testability,
     cucumber_tools,
     cucumber_verify)
-from agent_socle import jenkins_tools, knowledge_tools
+from agent_socle import jenkins_tools, knowledge_tools, taches
 from agent_socle.jira_tools import get_jira_issue_summary
 from tools import cucumber_overview, cucumber_set_aside, db_restore
 # Lancement de main.py et journal : socle (commun aux IHM des agents)
@@ -1240,9 +1240,9 @@ def load_simple_project() -> None:
             os.getenv("BITBUCKET_CUCUMBER_STD_REPO", "") if field == "std_repo" else "")
 
 
-def render_lock_banner(client: str) -> None:
+def render_lock_banner(client: str, show_lock: bool = True) -> None:
     """Génération en cours sur ce client (verrou de main.py) : toute autre génération sera refusée."""
-    running = cucumber_lock.holder(client) if client else {}
+    running = cucumber_lock.holder(client) if client and show_lock else {}
     if running:
         st.warning(f"Client {client} : {cucumber_lock.describe(running)}. Une autre génération sur ce client "
                    "sera refusée jusqu'à sa fin.", icon=":material/lock:")
@@ -1550,9 +1550,12 @@ def render_simple_tests(ctx: dict, step: dict) -> None:
         cost = cucumber_simple.spec_cost(ctx["client"], spec_id)
         if cost:
             st.caption(f"Coût cumulé de « {spec_id} » : {cost:.2f} $")
+    running = bool(cucumber_lock.holder(ctx["client"]))
     if st.button("Générer et vérifier les tests", type="primary", icon=":material/play_arrow:",
                  key=f"cs_tests_{ctx['client']}",
-                 disabled=step["etat"] == "bloquee" or not chosen or not branch or (renew and not confirmed)):
+                 help="Un run est déjà en cours (bandeau en haut de la page)." if running else None,
+                 disabled=running or step["etat"] == "bloquee" or not chosen or not branch
+                 or (renew and not confirmed)):
         labels = {f["id"]: f["libelle"] for f in features}
         lines = []
         for index, spec_id in enumerate(chosen):
@@ -1588,6 +1591,38 @@ def render_simple_tests(ctx: dict, step: dict) -> None:
         st.markdown(("✔ " if line.get("vert") else "✖ ") + f"**{line.get('libelle', '')}** — {line.get('resultat', '')}")
 
 
+def simple_feature_labels(client: str) -> dict:
+    """{identifiant de spec: libellé de la fonctionnalité} des choix de l'étape 5 (un ticket = plusieurs specs)."""
+    features = cucumber_simple.feature_choices(
+        cucumber_tools.load_inventory(client),
+        cucumber_profile.effective_profile(cucumber_profile.load_profile(client)),
+        cucumber_coverage.load_ticket_links(client))
+    return {i: f["libelle"] for f in features for i in f["id"].split(",")}
+
+
+@st.fragment(run_every="15s")
+def render_running_run(client: str) -> None:
+    """
+    Bandeau « run en cours » rafraîchi toutes les 15 s, y compris pour un run lancé depuis un autre onglet ou en
+    ligne de commande (verrou de main.py). À la fin du run, la page entière se recharge (couverture à jour).
+    """
+    holder = cucumber_lock.holder(client) if client else {}
+    seen = f"cs_running_{client}"
+    if not holder:
+        if st.session_state.pop(seen, False):
+            st.rerun()
+        return
+    st.session_state[seen] = True
+    task = next((t for t in taches.lister("cucumber") if t.get("statut") == "en_cours"
+                 and t.get("cible") == client), {})
+    run = cucumber_simple.running_run(holder, simple_feature_labels(client),
+                                      taches.fin_du_journal(task, 30).splitlines() if task else [])
+    st.info(f"**⏳ Un run est en cours depuis {run['duree']}** : {run['quoi']}"
+            + (f"\n\nDernière étape : {run['etape']}" if run["etape"] else "")
+            + "\n\nLe bouton « Générer » est désactivé jusqu'à sa fin ; la page se met à jour toute seule.",
+            icon=":material/hourglass_top:")
+
+
 SIMPLE_RENDERERS = {"projet": render_simple_project, "depot": render_simple_depot, "base": render_simple_base,
                     "init": render_simple_init, "tests": render_simple_tests}
 
@@ -1608,7 +1643,8 @@ def render_simple_cucumber() -> None:
         load_simple_project()
     ctx = simple_context()
     client = ctx["client"]
-    render_lock_banner(client)
+    render_running_run(client)
+    render_lock_banner(client, show_lock=False)
     deduction = (client_version.saved(client).get("deduction") or {}) if client else {}
     records = (cucumber_tools.load_state(client).get("simple") or {}) if client else {}
     if client:

@@ -20,7 +20,7 @@ fichiers (mélange de produits interdit par les contraintes de l'emplacement).
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from tools.cucumber_lessons import _feature_tables
 
@@ -244,6 +244,22 @@ def prompt_block(selection: dict, copied: bool = False) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _utc(reference_date: str) -> str:
+    """
+    Date de la copie (heure locale du poste, datetime.now()) en UTC sans fuseau, comme les dates de création de
+    KIS (timestamp sans fuseau écrit en UTC). Sans cette conversion, le stock laissé par un run de l'agent dans
+    l'heure qui suit la copie (UTC+1) passait pour du stock de la copie : réserve refusée à tort, puis remplacée à
+    chaque correction (Canson, 01/12/2026 : FAT.L53.01.11.1 ↔ FAT.L53.02.04.x). Date illisible : ''.
+    """
+    try:
+        moment = datetime.fromisoformat(str(reference_date or "")[:19])
+    except ValueError:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    return moment.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+
+
 def occupied_reserves(worktree: str, files: list, schema: str, reference_date: str, query) -> list:
     """
     Configuration copiée : erreurs des features du lot qui créent du stock sur une réserve OCCUPÉE dans la copie
@@ -258,7 +274,8 @@ def occupied_reserves(worktree: str, files: list, schema: str, reference_date: s
                     cited.setdefault(code, rel)
     if not cited or not schema:
         return []
-    date_filter = f" AND c.created_date <= '{reference_date[:19]}'" if reference_date else ""
+    reference_utc = _utc(reference_date)
+    date_filter = f" AND c.created_date <= '{reference_utc}'" if reference_utc else ""
     rows = _rows(query, f"SELECT DISTINCT rl.code AS code FROM wms_location l JOIN ref_location rl ON "
                         f"rl.ref_location_id = l.ref_location_id JOIN wms_content c ON c.wms_location_id = "
                         f"l.wms_location_id WHERE l.plant_mode = 'NA' AND rl.code IN ({_quote(sorted(cited))})"

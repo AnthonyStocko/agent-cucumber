@@ -270,7 +270,7 @@ def bilan_markdown(bilan: dict, level: int = 2) -> str:
                      f"{init['message']}")
     for guard in bilan.get("garde_fou") or []:
         lines += ["", f"{section} Garde-fou de non-régression (corrections de l'import n° {guard['reference']})", "",
-                  f"- {'✅ Corrections livrées' if guard['ok'] else '⛔ Corrections annulées automatiquement'} : "
+                  f"- {'✅ Corrections livrées' if guard['ok'] else '⏸ Corrections gardées, garde-fou rejoué au prochain lancement' if guard.get('en_attente') else '⛔ Corrections annulées automatiquement'} : "
                   f"{guard['motif']}"]
         lines += [f"- Run {n} : " + (f"import n° {r['import']}, " if r.get("import") else "")
                   + f"{r['avant']} → {r['apres'] if r['apres'] is not None else '?'} échec(s) — {r['motif']}"
@@ -502,7 +502,7 @@ def lot_outcome(lot: dict, results: list, files: list, committed: bool, total: i
                         else " (aucune exécution)") + " — pas comptés comme couverts")
     if out["indirects"]:
         parts.append(f"{len(out['indirects'])} indirectement")
-    written = [f for f in files or [] if not f.endswith("A_REVOIR.md")]
+    written = [f for f in files or [] if not f.endswith(("A_REVOIR.md", "CORRECTIFS.md"))]
     if not written:
         where = "aucun fichier écrit"
     elif committed:
