@@ -711,6 +711,11 @@ def tag_scenarios(worktree: str, scenarios: list, client_name: str, lot_number: 
     for scenario in scenarios:
         by_file.setdefault(scenario["fichier"], []).append(scenario)
     used = {t for s in scenarios for t in s.get("tags", []) if t.startswith(base + "_")}
+    # Tags du lot déjà posés dans ces features (run précédent, reprise, correction) : jamais redonnés à un autre
+    # scénario, sinon deux scénarios partagent un tag et l'un n'est jamais jugé
+    for rel in by_file:
+        for found in parse_scenarios(_read_text_file(os.path.join(worktree, *rel.split("/")))):
+            used |= {t for t in found["tags"] if _own_number(t, base)}
     counter = 1
     for rel, items in by_file.items():
         path = os.path.join(worktree, *rel.split("/"))
@@ -725,16 +730,93 @@ def tag_scenarios(worktree: str, scenarios: list, client_name: str, lot_number: 
             if found in setups:
                 _add_tags(lines, found["ligne"] - 1, (f"{base}_0",))
                 continue
-            own = next((t for t in found["tags"] if t.startswith(base + "_")), "")
+            own = next((t for t in found["tags"] if _own_number(t, base)), "")
+            identifier = scenario_id(rel, found["titre"])
+            if own and tagged.get(own, identifier) != identifier:
+                # Tag déjà porté par un autre scénario du lot : celui-ci est renuméroté
+                while f"{base}_{counter}" in used:
+                    counter += 1
+                new = f"{base}_{counter}"
+                used.add(new)
+                _replace_tag(lines, found["ligne"] - 1, own, new)
+                own = new
             if not own:
                 while f"{base}_{counter}" in used:
                     counter += 1
                 own = f"{base}_{counter}"
                 used.add(own)
                 _add_tags(lines, found["ligne"] - 1, (base, own))
-            tagged[own] = scenario_id(rel, found["titre"])
+            tagged[own] = identifier
         _write_text(path, "\n".join(lines) + "\n")
     return tagged
+
+
+def _own_number(tag: str, base: str) -> int:
+    """Numéro n (> 0) du tag propre @agent_<client>_<lot>_<n> du lot `base`, 0 sinon (autre tag, mise en place)."""
+    match = re.fullmatch(re.escape(base) + r"_(\d+)", tag)
+    return int(match.group(1)) if match else 0
+
+
+def _replace_tag(lines: list, index: int, old: str, new: str) -> None:
+    """Remplace le tag `old` par `new` dans les lignes de tags du scénario de la ligne `index` (0-based)."""
+    row = index - 1
+    while row >= 0 and lines[row].strip().startswith("@"):
+        tokens = lines[row].split()
+        if old in tokens:
+            indent = re.match(r"^\s*", lines[row]).group(0)
+            lines[row] = indent + " ".join(new if t == old else t for t in tokens)
+            return
+        row -= 1
+
+
+def sync_lot_tags(worktree: str, files: list, client_name: str, lot_number: int, known: dict) -> dict:
+    """
+    Tags propres du lot (@agent_<client>_<lot>_<n>, n > 0) réellement posés dans les .feature du lot : un scénario
+    ajouté par une correction (témoin écrit avec son tag) est repris, et un tag porté par deux scénarios est
+    renuméroté sur le second (celui que `known` n'associe pas à ce tag). Renvoie {tag: identifiant} complet,
+    `known` compris pour les scénarios introuvables.
+    """
+    base = lot_tag(client_name, lot_number)
+    parsed = {}
+    for rel in dict.fromkeys(files or []):
+        if rel.endswith(".feature"):
+            path = os.path.join(worktree, *rel.split("/"))
+            if os.path.exists(path):
+                parsed[rel] = parse_scenarios(_read_text_file(path))
+    used = {t for items in parsed.values() for s in items for t in s["tags"] if _own_number(t, base)}
+    used |= set(known or {})
+    found = []
+    for rel, items in parsed.items():
+        for scenario in items:
+            for tag in scenario["tags"]:
+                if _own_number(tag, base):
+                    found.append((tag, rel, scenario))
+    owner = {}
+    # Le scénario déjà associé au tag dans l'état garde son tag
+    for tag, rel, scenario in found:
+        identifier = scenario_id(rel, scenario["titre"])
+        if (known or {}).get(tag) == identifier:
+            owner[tag] = identifier
+    changed, counter = {}, 1
+    for tag, rel, scenario in found:
+        identifier = scenario_id(rel, scenario["titre"])
+        if owner.get(tag, identifier) == identifier:
+            owner[tag] = identifier
+            continue
+        while f"{base}_{counter}" in used:
+            counter += 1
+        new = f"{base}_{counter}"
+        used.add(new)
+        lines = changed.get(rel) or _read_text_file(os.path.join(worktree, *rel.split("/"))).splitlines()
+        _replace_tag(lines, scenario["ligne"] - 1, tag, new)
+        changed[rel] = lines
+        owner[new] = identifier
+    for rel, lines in changed.items():
+        _write_text(os.path.join(worktree, *rel.split("/")), "\n".join(lines) + "\n")
+    placed = set(owner.values())
+    out = {t: i for t, i in (known or {}).items() if t not in owner and i not in placed}
+    out.update(owner)
+    return out
 
 
 def setup_tags(worktree: str, files: list, tags) -> set:

@@ -270,7 +270,7 @@ def bilan_markdown(bilan: dict, level: int = 2) -> str:
                      f"{init['message']}")
     for guard in bilan.get("garde_fou") or []:
         lines += ["", f"{section} Garde-fou de non-régression (corrections de l'import n° {guard['reference']})", "",
-                  f"- {'✅ Corrections livrées' if guard['ok'] else '⛔ Corrections annulées automatiquement'} : "
+                  f"- {'✅ Corrections livrées' if guard['ok'] else '⏸ Corrections gardées, garde-fou rejoué au prochain lancement' if guard.get('en_attente') else '⛔ Corrections annulées automatiquement'} : "
                   f"{guard['motif']}"]
         lines += [f"- Run {n} : " + (f"import n° {r['import']}, " if r.get("import") else "")
                   + f"{r['avant']} → {r['apres'] if r['apres'] is not None else '?'} échec(s) — {r['motif']}"
@@ -440,12 +440,27 @@ FAILED_STATUSES = ("invalide",)
 def spec_verification(lot: dict) -> dict:
     """Statuts de vérification des scénarios de chaque spécifique du lot : {id du spécifique: [statut, ...]}."""
     from tools.cucumber_verify import scenario_id
-    spec_of = {scenario_id(s.get("fichier", ""), s.get("titre", "")): s.get("spec")
-               for s in ((lot.get("indicateurs") or {}).get("scenarios") or []) if isinstance(s, dict)}
+    specs_of = {}
+    for s in ((lot.get("indicateurs") or {}).get("scenarios") or []):
+        if isinstance(s, dict) and s.get("spec"):
+            specs_of.setdefault(scenario_id(s.get("fichier", ""), s.get("titre", "")), []).append(s["spec"])
+    # Un même scénario peut couvrir plusieurs spécifiques : ceux que les résultats du lot lui attribuent
+    # (« Feature / Scénario » dans le même fichier) comptent aussi
+    executed = [item.get("id", "") for item in ((lot.get("execution") or {}).get("scenarios") or {}).values()]
+    for result in lot.get("resultats") or []:
+        for declared in result.get("scenarios") or []:
+            if not isinstance(declared, dict) or not result.get("id"):
+                continue
+            for identifier in executed:
+                rel, _, title = identifier.partition("::")
+                if (declared.get("fichier") == rel and title
+                        and (declared.get("nom") or "").strip().endswith(f"/ {title}")):
+                    specs = specs_of.setdefault(identifier, [])
+                    if result["id"] not in specs:
+                        specs.append(result["id"])
     out = {}
     for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
-        spec = spec_of.get(item.get("id"))
-        if spec:
+        for spec in specs_of.get(item.get("id")) or []:
             out.setdefault(spec, []).append(item.get("statut", ""))
     return out
 
@@ -502,7 +517,7 @@ def lot_outcome(lot: dict, results: list, files: list, committed: bool, total: i
                         else " (aucune exécution)") + " — pas comptés comme couverts")
     if out["indirects"]:
         parts.append(f"{len(out['indirects'])} indirectement")
-    written = [f for f in files or [] if not f.endswith("A_REVOIR.md")]
+    written = [f for f in files or [] if not f.endswith(("A_REVOIR.md", "CORRECTIFS.md"))]
     if not written:
         where = "aucun fichier écrit"
     elif committed:

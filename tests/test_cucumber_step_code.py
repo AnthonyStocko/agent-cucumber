@@ -57,6 +57,32 @@ def test_std_step_code_resolves_constants_and_exports_sources(std_repo):
     assert ct.std_step_code(std_repo, "8.1") == meta
 
 
+def _rewrite_cache_paths(meta_file: str, old: str, new: str):
+    with open(meta_file, encoding="utf-8") as f:
+        text = f.read()
+    with open(meta_file, "w", encoding="utf-8") as f:
+        f.write(text.replace(old.replace("\\", "\\\\"), new.replace("\\", "\\\\")))
+
+
+def test_std_step_code_ignores_stale_sources_path_after_data_dir_move(std_repo, tmp_path):
+    # Cache écrit quand le dossier de données était ailleurs (agent-scrum-master → agent-data) : le chemin absolu
+    # enregistré n'existe plus, c'est le dossier recalculé qui est renvoyé
+    meta = ct.std_step_code(std_repo, "8.1")
+    _rewrite_cache_paths(os.path.join(ct.STD_CACHE_DIR, "step_code_8.1.json"), ct.STD_CACHE_DIR,
+                         str(tmp_path / "ancien_dossier"))
+    again = ct.std_step_code(std_repo, "8.1")
+    assert again["sources"] == meta["sources"] and os.path.isdir(again["sources"])
+
+
+def test_standard_catalogue_regenerated_when_cached_paths_moved(std_repo, tmp_path):
+    meta = ct.standard_catalogue(std_repo, "8.1")
+    old = str(tmp_path / "ancien_dossier")
+    _rewrite_cache_paths(os.path.join(ct.STD_CACHE_DIR, "catalogue_std_8.1.json"), ct.STD_CACHE_DIR, old)
+    again = ct.standard_catalogue(std_repo, "8.1")
+    assert again["catalogue_std"] == meta["catalogue_std"]
+    assert all(not e.startswith(old) and os.path.exists(e) for e in again["examples"])
+
+
 def test_step_code_truncated():
     method = {"signature": "public void f()", "body": "{\n" + "    x();\n" * 60 + "}"}
     code = ct._step_code(method, "A.java", max_lines=10)
@@ -107,6 +133,13 @@ def main_module():
         return importlib.import_module("main")
     finally:
         sys.stdout, sys.stderr = saved
+
+
+def test_compile_tool_in_agent_code_not_data_dir(main_module):
+    # Le dossier de données (AGENT_DATA_DIR) n'a pas de tools/ : la commande donnée à l'agent doit viser le code
+    assert os.path.isfile(main_module.COMPILE_TOOL)
+    assert os.path.dirname(os.path.dirname(main_module.COMPILE_TOOL)) == os.path.dirname(
+        os.path.abspath(main_module.__file__))
 
 
 def test_prompts_carry_compilation_and_sources(main_module):

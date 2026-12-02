@@ -143,6 +143,16 @@ def test_correction_lots_from_an_import(setup):
     assert lots[0]["corrections"][0]["message"] == "expected:<A> but was:<B>"
 
 
+
+def test_correction_lots_limited_to_chosen_feature_files(setup):
+    """Fonctionnalité choisie dans l'IHM : seuls les scénarios de ses fichiers .feature sont corrigés."""
+    repo, state = setup
+    imported = cimp.import_files(CLIENT, {"cucumber.json": _report({
+        "S0": "expected:<A> but was:<B>", "S1": "", "S2": "", "S3": ""}).encode()})
+    analysis = cimp.analyse(CLIENT, imported["numero"], state, repo)
+    assert cimp.add_correction_lots(dict(state, lots=list(state["lots"])), analysis, {"autre.feature"}) == []
+    assert len(cimp.add_correction_lots(state, analysis, {REL})) == 1
+
 def test_file_kinds():
     assert cimp.file_kind("r.json", _report({"S0": ""})) == "cucumber_json"
     assert cimp.file_kind("serveur.csv", "a;b\n") == "logs"

@@ -258,3 +258,23 @@ def test_same_check_moved_to_a_project_step_keeps_the_expected_values():
     plain = FEATURE.replace('Then STOCK- le motif est "DECANTING"', "Then STOCK- le contenant est bloqué")
     other = plain.replace("Then STOCK- le contenant est bloqué", "Then STOCK- le contenant est libre")
     assert ar.forbidden_changes(plain, other, REL)
+
+
+def test_fixed_code_replaced_by_the_run_code_keeps_the_expected_values():
+    """Code d'OP fixe remplacé par le code propre au run ($VARIABLE) : même objet vérifié, ni interdit ni réalignement
+    (Canson, 01/12/2026 : correction « SPEC-APPBLP-1 » → « $WMS_GROUP_PREPARATION_ORDER » annulée trois fois)."""
+    before = FEATURE.replace("Given STOCK- contexte", 'Given STOCK- l\'ordre "OP-1" est intégré').replace(
+        'Then STOCK- le motif est "DECANTING"', 'Then STOCK- le motif de l\'ordre "OP-1" est "DECANTING"')
+    run_code = before.replace('Given STOCK- l\'ordre "OP-1" est intégré',
+                              "Given STOCK- l'ordre propre au run est intégré\n      | orderCode |\n      | OP-1      |"
+                              ).replace('de l\'ordre "OP-1" est', 'de l\'ordre "$WMS_GROUP_PREPARATION_ORDER" est')
+    assert ar.forbidden_changes(before, run_code, REL) == []
+    # Attendu changé en même temps : toujours interdit
+    weaker = run_code.replace('"DECANTING"', '"AUTRE"')
+    assert "valeur attendue modifiée sans justification" in ar.forbidden_changes(before, weaker, REL)[0]
+    # Code fixe disparu de la mise en place (cité seulement en commentaire) : rien ne relie la variable à l'objet
+    orphan = run_code.replace("      | orderCode |\n      | OP-1      |", "    # OP-1")
+    assert "valeur attendue modifiée sans justification" in ar.forbidden_changes(before, orphan, REL)[0]
+    # Valeur remplacée par autre chose qu'une variable du run : interdit
+    other = run_code.replace('"$WMS_GROUP_PREPARATION_ORDER"', '"OP-2"')
+    assert "valeur attendue modifiée sans justification" in ar.forbidden_changes(before, other, REL)[0]

@@ -36,7 +36,7 @@ from tools.cucumber_diagnostic import TEMP_PREFIX
 from agent_socle.secret_tools import MASK, SECRET_PATTERNS, mask_secrets  # noqa: F401
 from tools.cucumber_tools import _git, _read_json, _read_text_file, _write_json, _write_text, a_revoir_tag, cache_dir
 from tools.cucumber_verify import (CAUSE_LABELS, _LOG_STAMP, _duration, _step_outputs, _timestamp, all_verified,
-                                   expected_count,
+                                   expected_count, _phase_of, _STEP_LINE,
                                    failure_category, failure_kind, feature_texts, log_coverage, log_request,
                                    parse_cucumber_report, report_rel, report_test_count, scenario_id, selection_gap)
 
@@ -132,6 +132,28 @@ def _console_failure_time(raw: list, lines: list, line_of: dict, key, step: str,
     return began.isoformat(timespec="seconds") if began else ""
 
 
+def _console_phase(lines: list, start, step: str) -> str:
+    """
+    Phase (given / when / then) du step en échec, lue dans la sortie lisible de Cucumber : mots-clés des steps du
+    scénario depuis son en-tête (ligne `start`) jusqu'au step. Sans elle, la reprise de la mutation (Then laissé intact
+    quand il échoue techniquement, technical_then_failures) ne se déclenchait jamais pour un run lu dans la console.
+    """
+    wanted = " ".join((step or "").split())
+    if start is None or not wanted:
+        return ""
+    phase = "given"
+    for line in lines[start + 1:]:
+        if _PRETTY_SCENARIO.match(line):
+            break
+        match = _STEP_LINE.match(line.split("  #", 1)[0].rstrip())
+        if not match:
+            continue
+        phase = _phase_of(match.group(1), phase)
+        if " ".join(match.group(2).split()) == wanted:
+            return phase
+    return ""
+
+
 def console_results(text: str) -> dict:
     """
     Résultats lus dans la console Jenkins quand le rapport Cucumber JSON manque : scénarios de la sortie lisible de
@@ -185,7 +207,8 @@ def console_results(text: str) -> dict:
         nature, exception = failure_kind(error)
         message = next((b.strip() for b in block if b.strip() and not b.strip().startswith("at ")), "")
         timing = {k: v for k, v in (scenarios.get(key) or {}).items() if k in ("debut", "duree")}
-        scenarios[key] = {"statut": "echoue", "step": step_match.group(1) if step_match else "", "phase": "",
+        step = step_match.group(1) if step_match else ""
+        scenarios[key] = {"statut": "echoue", "step": step, "phase": _console_phase(lines, line_of.get(key), step),
                           "message": " ".join(message.split())[:300], "nature": nature, "exception": exception,
                           "heure": _console_failure_time(raw, lines, line_of, key,
                                                          step_match.group(1) if step_match else "", timing),
@@ -1092,15 +1115,20 @@ def remaining_proposals(state: dict, analysis: dict) -> list:
     return out
 
 
-def add_correction_lots(state: dict, analysis: dict) -> list:
+def add_correction_lots(state: dict, analysis: dict, files=None) -> list:
     """
     Lots « correction » ajoutés à la génération pour les propositions d'une analyse : scénarios existants avec leur
     message réel, sans spécifique à générer (ids vides). Une relance sur le même run écarte les scénarios déjà
-    corrigés et vérifiés verts. Renvoie les nouveaux lots.
+    corrigés et vérifiés verts. `files` (fichiers .feature) : seuls leurs scénarios sont corrigés (fonctionnalités
+    choisies dans l'IHM ; une proposition n'a pas toujours de spécifique). Renvoie les nouveaux lots.
     """
     start = max((lot["numero"] for lot in state.get("lots", [])), default=0)
+    proposals = remaining_proposals(state, analysis)
+    if files is not None:
+        proposals = [{**p, "scenarios": [s for s in p["scenarios"] if s["fichier"] in files]} for p in proposals]
+        proposals = [p for p in proposals if p["scenarios"]]
     new = []
-    for offset, proposal in enumerate(remaining_proposals(state, analysis), 1):
+    for offset, proposal in enumerate(proposals, 1):
         scenarios = proposal["scenarios"]
         new.append({"numero": start + offset, "ids": [], "type": "correction", "statut": "a_faire",
                     "complement": True, "import": analysis["numero"], "spec_correction": proposal["spec"],

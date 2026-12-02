@@ -248,3 +248,19 @@ def test_session_is_resumed_only_while_its_prompt_cache_is_warm(main_module, mon
     main_module.cucumber_followup(lot, "p", "sonnet", "", [], "5", ".")
     assert calls == [("opus", __file__, "")] and lot["session"] == "neuve"
     assert "hors du cache de prompt" in capsys.readouterr().out
+
+
+def test_occupied_reserves_compare_the_copy_date_in_utc(tmp_path):
+    """La date de la copie (heure locale) est comparée en UTC aux dates de création de KIS : le stock laissé par un
+    run de l'agent juste après la copie ne passe pas pour du stock de la copie (Canson, 01/12/2026)."""
+    from datetime import datetime, timezone
+    feature = ("Feature: F\n  Scenario: S\n    Given CONTENT- Le stock suivant\n"
+               "      | refProductCode | wmsLocationCode | quantity |\n      | P1 | R.OCC | 1 |\n")
+    write(str(tmp_path / FEATURE), feature)
+    db = FakeDb()
+    local = "2026-12-01T22:54:32"
+    expected = datetime.fromisoformat(local).astimezone().astimezone(timezone.utc).replace(tzinfo=None)
+    assert ts._utc(local) == expected.isoformat(timespec="seconds")
+    assert ts._utc("") == "" and ts._utc("pas une date") == ""
+    ts.occupied_reserves(str(tmp_path), [FEATURE], "schema_test", local, db)
+    assert f"c.created_date <= '{expected.isoformat(timespec='seconds')}'" in db.sql[-1]

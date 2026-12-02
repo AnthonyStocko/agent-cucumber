@@ -30,7 +30,7 @@ from agent_socle.depots import READ_ONLY_PUSH_URL, disable_push  # noqa: E402,F4
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 JOURNAL = "ecritures.jsonl"
 PAUSE = "pause.json"
-ROOT_FILES = ("A_REVOIR.md", "COUVERTURE.md")
+ROOT_FILES = ("A_REVOIR.md", "COUVERTURE.md", "CORRECTIFS.md")
 TEST_SOURCES = ("src/test/",)
 CODE_EXTENSIONS = (".feature", ".java")
 DATA_ROOT = "src/test/resources/"

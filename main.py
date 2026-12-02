@@ -23,6 +23,7 @@ from agent_socle import env_tools, secret_tools
 from tools import cucumber_env_diagnosis, cucumber_copied_config, cucumber_anticipation, cucumber_anticipation_code, cucumber_business_rules, cucumber_cleanup
 from tools import (client_version,
     cucumber_a_revoir,
+    cucumber_correctifs,
     cucumber_arbitrage,
     cucumber_compile,
     cucumber_db_proof,
@@ -1073,6 +1074,8 @@ def read_db_journal(path: str) -> list:
 
 
 XLSM_TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "xlsm_tool.py")
+# Outils du code de l'agent, jamais du dossier de données (workspace_dir = AGENT_DATA_DIR, sans tools/)
+COMPILE_TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "cucumber_compile.py")
 
 
 def xlsm_command() -> str:
@@ -1114,6 +1117,35 @@ def init_fingerprint(worktree: str, profile: dict) -> str:
     digest.update(f"{reference.get('dump', '')}|{reference.get('date', '')}|"
                   f"{cucumber_copied_config.app_version(profile)}".encode("utf-8"))
     return digest.hexdigest()[:16]
+
+
+def align_studio_on_test_database(client: str, inventory: dict) -> dict:
+    """
+    Processus Studio lus dans la base des tests (copie restaurée en configuration copiée, CUCUMBER_DB_SCHEMA
+    sinon) : cucumber_tools.align_studio_on_database. Sans schéma ou base injoignable : le dépôt git reste la
+    source, avec un avertissement. CUCUMBER_STUDIO_FROM_DB=0 : désactivé (dépôt git seul).
+    """
+    if os.getenv("CUCUMBER_STUDIO_FROM_DB", "1").strip() == "0":
+        return {"base": 0, "depot_seul": [], "ecarts": []}
+    profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(client))
+    copied = cucumber_copied_config.active(profile)
+    schema = ((cucumber_copied_config.test_schema(profile) if copied else "")
+              or os.getenv("CUCUMBER_DB_SCHEMA", "")).strip()
+    components = cucumber_anticipation.studio_components(schema, "customized_xml", with_original=True) if schema else []
+    summary = cucumber_tools.align_studio_on_database(inventory, components, schema)
+    if not components:
+        print(f"[STUDIO] ⚠️ Processus Studio non lus dans la base des tests ({schema or 'schéma non renseigné'}) : "
+              f"customized.xml du dépôt git utilisés, ils peuvent différer de ce qui est déployé.")
+        return summary
+    print(f"[STUDIO] Processus Studio lus dans la base des tests {schema} : {summary['base']} processus, version "
+          f"déployée (elle fait foi pour les tests).")
+    if summary["ecarts"]:
+        print(f"[STUDIO] ⚠️ Dépôt git différent du déploiement pour {len(summary['ecarts'])} processus : "
+              + ", ".join(summary["ecarts"]) + " — la version déployée est utilisée.")
+    if summary["depot_seul"]:
+        print(f"[STUDIO] ⚠️ Processus du dépôt git non déployés dans {schema} : "
+              + ", ".join(sorted(set(summary["depot_seul"]))) + " — non exécutés par les tests.")
+    return summary
 
 
 def test_selection_block(client: str, worktree: str, files: list = ()) -> str:
@@ -1584,8 +1616,15 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
     seuil dépassé ou échec côté test persistant : lot["arret"] (décision humaine), rien n'est désactivé.
     Résultat dans lot["execution"], lot["a_revoir"], lot["faibles"].
     """
-    scenarios, kinds = dict(lot["tags"]), lot.get("types") or {}
     number = lot["numero"]
+    # Tags réellement posés dans les features du lot : scénario ajouté par une correction (témoin), tag en double
+    synced = cucumber_verify.sync_lot_tags(worktree, files, client, number, lot.get("tags") or {})
+    added = sorted(set(synced) - set(lot.get("tags") or {}))
+    if synced != lot.get("tags"):
+        print(f"[LOT {label}] 🏷️ Tags du lot resynchronisés avec ses features" +
+              (f" : {', '.join(added)} ajouté(s)" if added else "") + ".")
+        lot["tags"] = synced
+    scenarios, kinds = dict(lot["tags"]), lot.get("types") or {}
     conventions = (context or {}).get("conventions") or {}
     # Tags d'init du client (vide : option « Initialisation » décochée), rejoués dans chaque run du lot
     init_tags = (context or {}).get("init_tags", "")
@@ -1642,6 +1681,12 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
         initial.update({s.get("tag"): s.get("message", "") for s in lot.get("corrections") or [] if s.get("tag")})
     described = list((lot.get("correction") or {}).get("corrections") or [])
     second_chance = set()
+    # Défauts du code client prouvés : contournés une fois par le test (consigne à la correction suivante), sinon
+    # désactivés avec leur preuve ; trouvés après la dernière correction : contournés au lancement suivant.
+    # Fiches du rapport CORRECTIFS.md (cucumber_correctifs)
+    workarounds = lot.setdefault("contournements", {})
+    workaround = {t: w for t, w in workarounds.items()
+                  if w.get("statut") == "a_faire" and not w.get("tente") and t in result["scenarios"]}
     # Autonomie : changements de données (Given) proposés par la correction, à appliquer au tour suivant. À la
     # reprise d'un lot, ceux proposés au run précédent (restantes « validation_humaine ») sont repris d'office.
     to_apply, applied_once = {}, set()
@@ -1680,8 +1725,35 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
             lot.setdefault("blocage_environnement", []).append({
                 "scenario": result["scenarios"][tag]["id"], "preuve": update["motif"],
                 "action": update.get("reactivation") or cucumber_a_revoir.CAUSES["environnement"][1]})
+        # Défaut du code client prouvé : contournement demandé une fois, sinon désactivation avec sa preuve
+        defects, defect_refused = cucumber_diagnostic.defect_findings(
+            fix_result, {t: v for t, v in result["scenarios"].items() if t in scope},
+            lambda item, proof: server_log_contains(client, item, proof))
+        kept = lot.setdefault("correction", {}).setdefault("constats", [])
+        for constat in fix_result.get("constats") or []:
+            if isinstance(constat, dict) and constat.get("type") == "defaut_code":
+                scenario = (result["scenarios"].get(str(constat.get("tag", "")).strip()) or {}).get("id", "")
+                kept[:] = [c for c in kept if (c.get("tag"), c.get("detail")) != (constat.get("tag"),
+                                                                                   constat.get("detail"))]
+                kept.append({**constat, "scenario": scenario, "source": source})
+        for tag, update in defects.items():
+            entry = next((e for e in remaining if e["tag"] == tag and e["nature"] == "defaut_code_prouve"), {})
+            known = workarounds.get(tag) or {}
+            scenario_id = result["scenarios"][tag]["id"]
+            if not known.get("tente") and known.get("statut") in (None, "a_faire"):
+                workarounds[tag] = workaround[tag] = {"statut": "a_faire", "scenario": scenario_id, "source": source,
+                                                      "cause": entry.get("cause", ""), "preuve": entry.get("preuve", "")}
+                print(f"[LOT {label}] 🛠 {scenario_id} : défaut du code client prouvé — contournement demandé à la "
+                      f"prochaine correction (CORRECTIFS.md).")
+            else:
+                result["scenarios"][tag].update(update)
+                environment[tag] = update
+                known["statut"] = "non_contournable"
+                print(f"[LOT {label}] 🧱 {scenario_id} : défaut du code client prouvé, non contournable — "
+                      f"{update['motif']}")
         for entry in remaining:
-            if entry["nature"] == "hors_test_prouvee" and entry["tag"] not in environment:
+            if (entry["nature"] == "hors_test_prouvee" and entry["tag"] not in environment) or (
+                    entry["nature"] == "defaut_code_prouve" and entry["tag"] not in defects):
                 # Preuve non retrouvée : la cause reste à vérifier, jamais prise pour prouvée
                 entry.update(nature="a_verifier", cause=entry["cause"] + " (preuve non retrouvée dans le journal ni "
                                                                          "dans les logs serveur du run)")
@@ -1701,7 +1773,7 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
                            if line not in lines_kept]
             kept.setdefault("restantes_detail", []).extend(remaining)
         deployed.update(environment)
-        return deployed, refused + env_refused
+        return deployed, refused + env_refused + defect_refused
     # Plafond adaptatif (cucumber_fix_budget) : on continue tant que l'échec change, scénario par scénario
     for attempt in range(cucumber_fix_budget.max_attempts() if mode else 0):
         bad = {t: v for t, v in to_fix().items() if t not in stuck}
@@ -1727,6 +1799,9 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
                     "prouvé. Pas de preuve possible : ne modifie rien et explique ce qui manque dans « restantes ».")
             # Sortie d'un diagnostic temporaire exécuté au tour précédent
             lines += cucumber_diagnostic.diagnostic_lines(item)
+            if tag in workaround and not workaround[tag].get("tente"):
+                lines += cucumber_diagnostic.workaround_lines(tag, workaround[tag])
+                workaround[tag]["tente"] = True
             if tag in to_apply:
                 lines += cucumber_decisions.apply_instruction_lines(to_apply[tag])
         lines += [f"- {e}" for e in violations]
@@ -1787,6 +1862,12 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
                 fix_result = cucumber_diagnostic.merge_applied(fix_result, applied)
         cucumber_handover.record_attempt(lot, f"correction {attempt + 1}", fix_result, sent)
         described += [c for c in fix_result.get("corrections") or [] if isinstance(c, dict)]
+        for fixed_item in fix_result.get("corrections") or []:
+            tag = str(fixed_item.get("tag", "")).strip() if isinstance(fixed_item, dict) else ""
+            if tag in workarounds and isinstance(fixed_item.get("contournement"), dict):
+                workarounds[tag]["contournement"] = fixed_item["contournement"]
+                print(f"[LOT {label}] 🛠 {workarounds[tag].get('scenario', tag)} : contournement appliqué — "
+                      f"{fixed_item['contournement'].get('evite', '') or fixed_item.get('correction', '')}")
         skills.record_use(fix_result.get("competences_utilisees") or [])
         new_causes = cucumber_fix_budget.proven_causes(fix_result)
         # Leçons : cause prouvée déjà connue = erreur de l'agent ; sinon leçon candidate, confirmée au run suivant
@@ -1881,7 +1962,8 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
                   f"{rel}")
         # Scénario corrigé mais pas relancé (décision humaine en attente, correction sans modification) : rien de
         # nouveau à lire, on n'y revient pas
-        waiting = {t for t in sent if t not in present and t in to_fix() and t not in to_apply}
+        waiting = {t for t in sent if t not in present and t in to_fix() and t not in to_apply
+                   and not (t in workaround and not workaround[t].get("tente"))}
         for tag in sorted(waiting):
             print(f"[LOT {label}] ⏸ {result['scenarios'][tag]['id']} : non relancé ("
                   + ("aucune modification" if unchanged else "décision humaine en attente")
@@ -1906,10 +1988,14 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
         for tag in sorted(retry):
             print(f"[LOT {label}] 🔬 {result['scenarios'][tag]['id']} : même échec après correction — une tentative "
                   f"de plus, cause à prouver d'abord (base, logs, diagnostic).")
+        # Défaut du code client prouvé, contournement pas encore tenté : la correction suivante le fait
+        pending = {t for t, w in workaround.items() if not w.get("tente")}
+        newly -= pending
         for tag in sorted(newly):
             print(f"[LOT {label}] ⏹ {result['scenarios'][tag]['id']} : même échec après correction, arrêt des "
                   f"tentatives (cause à prouver au prochain run importé).")
         stuck |= newly
+        stuck -= pending
     # Dernier run jamais lu par une correction (plafond atteint, scénario bloqué) : analysé en lecture seule, son
     # diagnostic va au bilan (une cause hors test prouvée suit le même chemin qu'en correction)
     if mode and cucumber_fix_budget.enabled() and not last_run_read and not quota_hit and to_fix() \
@@ -1937,7 +2023,25 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
     for item in result["scenarios"].values():
         if item["id"] in defects and "défaut détecté" not in item.get("motif", ""):
             item["motif"] = (item.get("motif", "") + " — défaut détecté (ticket Jira conforme au test)").strip(" —")
-    judged = {t: v for t, v in result["scenarios"].items() if v["id"] not in waiting | defects}
+    # Contournements d'un défaut du code client : vert → contourné ; tenté sans succès → jugé comme un échec ; pas
+    # encore tenté (défaut trouvé par l'analyse du dernier run) → au lancement suivant, hors décision de désactivation
+    postponed = set()
+    for tag, entry in workarounds.items():
+        item = result["scenarios"].get(tag)
+        if not item or entry.get("statut") != "a_faire":
+            continue
+        if item["statut"] == "pertinent":
+            entry["statut"] = "contourne"
+        elif entry.get("tente"):
+            entry["statut"] = "echec_contournement"
+        else:
+            postponed.add(item["id"])
+            if "contournement" not in item.get("motif", ""):
+                item["motif"] = (item.get("motif", "") + " — défaut du code client prouvé : contournement au prochain "
+                                                         "lancement (CORRECTIFS.md)").strip(" —")
+            print(f"[LOT {label}] 🛠 {item['id']} : défaut du code client prouvé — contournement au prochain "
+                  f"lancement, sans arrêt pour décision humaine.")
+    judged = {t: v for t, v in result["scenarios"].items() if v["id"] not in waiting | defects | postponed}
     # RÈGLE 3 : désactivation des seuls blocages hors test prouvés, ou arrêt pour décision humaine
     autonomous = cucumber_decisions.autonomous()
     decision = cucumber_a_revoir.decide(judged, spec_of, autonomous=autonomous) if mode else {
@@ -3026,7 +3130,7 @@ def fix_own_init(client: str, worktree: str, init: dict, verify_mode: str, init_
     agent_compile = ""
     if compile_cmd and os.getenv("CUCUMBER_AGENT_COMPILE", "1").strip() != "0":
         cucumber_compile.write_context(client, worktree, cucumber_std_dir, compile_cmd)
-        agent_compile = f'"{python_exe}" "{os.path.join(workspace_dir, "tools", "cucumber_compile.py")}" {client}'
+        agent_compile = f'"{python_exe}" "{COMPILE_TOOL}" {client}'
     values = {"client_name": client, "token_saving_rules": token_saving_rules, "worktree": worktree,
               "donnees_test": cucumber_test_data.prompt_block(profile),
               "java_std": std_java["java_std"], "sources_std": step_code["sources"],
@@ -5764,7 +5868,11 @@ def guard_corrections(client: str, state: dict, worktree: str, profile: dict, re
     # Les imports des runs du garde-fou ont pu écrire l'état : on repart de lui, garde-fou ajouté
     saved = cucumber_tools.load_state(client)
     saved["garde_fou"] = state.get("garde_fou") or []
-    saved.pop("garde_fou_debut", None)
+    if result.get("en_attente"):
+        # Run complet non obtenu (environnement) : corrections gardées, garde-fou rejoué au prochain lancement
+        saved["garde_fou_debut"] = marker
+    else:
+        saved.pop("garde_fou_debut", None)
     state.clear()
     state.update(saved)
     cucumber_tools.save_state(client, state)
@@ -6073,6 +6181,8 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
     std_endpoints = cucumber_tools.standard_endpoints(local_cucumber_std_repo, odatio_version)
     with_candidates = cucumber_tools.attach_candidate_steps(inventory, inventory["catalogue_standard"]["steps_std"],
                                                             std_endpoints)
+    # Processus Studio : la version DÉPLOYÉE dans la base des tests fait foi, pas le dépôt git (0 token)
+    align_studio_on_test_database(client, inventory)
     # Parties modifiées des customized.xml, injectées dans le prompt des lots (0 token)
     with_studio = cucumber_tools.attach_studio_excerpts(
         inventory, _env_int("CUCUMBER_INLINE_STUDIO_LINES", cucumber_tools.DEFAULT_INLINE_STUDIO_LINES))
@@ -6154,7 +6264,10 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             print(f"[CUCUMBER] Import n° {args.from_import} : " + (analysis.get("non_analyse") or
                   "aucune correction proposée (ou import inconnu)") + ".")
             return 0
-        new_lots = cucumber_import.add_correction_lots(state, analysis)
+        # Fonctionnalités choisies (IHM, --specifics) : seuls les scénarios de leurs fichiers .feature sont corrigés
+        wanted = [i.strip() for i in (args.specifics or "").split(",") if i.strip()]
+        files = cucumber_tools.spec_feature_files(state, wanted) if wanted else None
+        new_lots = cucumber_import.add_correction_lots(state, analysis, files)
         print(f"[CUCUMBER] Import n° {args.from_import} : {len(new_lots)} lot(s) « correction » ajouté(s) ("
               f"{sum(len(lot['corrections']) for lot in new_lots)} scénario(s)), lots précédents conservés.")
     elif reprise_state:
@@ -6450,7 +6563,7 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
     agent_compile = ""
     if compile_cmd and os.getenv("CUCUMBER_AGENT_COMPILE", "1").strip() != "0":
         cucumber_compile.write_context(client, worktree, local_cucumber_std_repo, compile_cmd)
-        agent_compile = f'"{python_exe}" "{os.path.join(workspace_dir, "tools", "cucumber_compile.py")}" {client}'
+        agent_compile = f'"{python_exe}" "{COMPILE_TOOL}" {client}'
     fixed_values["compilation_agent"] = agent_compilation_block(agent_compile)
     print(f"[CUCUMBER] Compilation par l'agent pendant les lots : "
           f"{'oui' if agent_compile else 'non (CUCUMBER_AGENT_COMPILE=0 ou pas de CUCUMBER_COMPILE_CMD)'} | "
@@ -6632,6 +6745,10 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             lot["statut"] = "decision_humaine"
         if cucumber_a_revoir.write_a_revoir(worktree, state, specifics):
             print(f"[LOT {label}] {cucumber_a_revoir.A_REVOIR_FILE} mis à jour.")
+        # Défauts du code client prouvés par les tests : rapport pour l'équipe projet, livré avec le lot
+        if cucumber_correctifs.write(worktree, state, client):
+            print(f"[LOT {label}] 📝 {cucumber_correctifs.CORRECTIFS_FILE} mis à jour : correctifs à prévoir côté "
+                  f"projet ({len(cucumber_correctifs.defects(state))} défaut(s)).")
         # Commit même en erreur de compilation, pour ne rien perdre ; fichiers de test ignorés par le .gitignore du
         # client ajoutés de force, puis aucun fichier ne doit rester hors du commit
         forced = cucumber_checks.ignored_test_files(worktree)
@@ -6806,6 +6923,8 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
     share_file(coverage_file, project, "cucumber-couverture", f"Couverture Cucumber {client}", **cucumber_knowledge)
     share_file(os.path.join(worktree, cucumber_a_revoir.A_REVOIR_FILE), project, "cucumber-a-revoir",
                f"À revoir Cucumber {client}", **cucumber_knowledge)
+    share_file(os.path.join(worktree, cucumber_correctifs.CORRECTIFS_FILE), project, "cucumber-correctifs",
+               f"Correctifs à prévoir {client}", **cucumber_knowledge)
     not_compiling = [lot for lot in lots if lot.get("statut") == "erreur_compilation"]
     if not_compiling:
         # Statut historique « erreur_compilation » : l'étape réelle (compilation, fichiers, données…) est affichée

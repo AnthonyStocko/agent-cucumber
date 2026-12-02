@@ -459,3 +459,79 @@ def test_objects_left_by_previous_runs_get_a_unique_code_hint():
     finally:
         sys.stdout, sys.stderr = saved
     assert "Aucun clear entre deux exécutions" in main.NO_INIT_BLOCK and "UNIQUES" in main.NO_INIT_BLOCK
+
+
+# ---------------------------------------------------------------------------
+# Étape 5 : vue de couverture
+# ---------------------------------------------------------------------------
+
+def _coverage_state():
+    """Lot 1 : sp-a vert (1 scénario pertinent) ; lot 2 : sp-b écrit mais en échec ; sp-c jamais généré."""
+    green = {"statut": "couvert", "fichiers": ["a.feature"]}
+    red = {"statut": "couvert", "fichiers": ["b.feature"]}
+    return {"lots": [
+        {"numero": 1, "ids": ["sp-a"], "fichiers": ["a.feature"], "resultats": [{"id": "sp-a", **green}],
+         "execution": {"scenarios": {"x": {"id": "a.feature::1", "statut": "pertinent",
+                                           "niveaux": {"nettoyage": ["ok"]}}}}},
+        {"numero": 2, "ids": ["sp-b"], "fichiers": ["b.feature"], "resultats": [{"id": "sp-b", **red}],
+         "execution": {"scenarios": {"y": {"id": "b.feature::1", "statut": "invalide", "motif": "attendu faux"}}}},
+    ]}
+
+
+def test_coverage_rows_classes_and_orders_features():
+    features = [{"id": "sp-a", "libelle": "A"}, {"id": "sp-c", "libelle": "C"}, {"id": "sp-b", "libelle": "B"}]
+    rows = cs.coverage_rows(_coverage_state(), features)
+    assert [(r["id"], r["etat"]) for r in rows] == [("sp-b", "a_corriger"), ("sp-c", "non_couverte"),
+                                                    ("sp-a", "couverte")]
+    assert "attendu faux" in rows[0]["resultat"]
+    assert rows[1]["resultat"] == "Aucun test pour l'instant."
+    assert cs.coverage_counts(rows) == {"couverte": 1, "a_corriger": 1, "non_couverte": 1, "total": 3}
+
+
+def test_coverage_rows_ticket_with_several_tasks_green_only_when_all_green():
+    rows = cs.coverage_rows(_coverage_state(), [{"id": "sp-a,sp-b", "libelle": "AB"}])
+    assert rows[0]["etat"] == "a_corriger" and rows[0]["resultat"].startswith("1/2 tâche(s) verte(s)")
+    assert cs.coverage_rows({}, [{"id": "sp-a", "libelle": "A"}])[0]["etat"] == "non_couverte"
+
+
+def test_coverage_rows_follows_relaunch_rule_of_main(monkeypatch):
+    """Tâche sans scénario propre dans un lot vert : couverte, comme pour main.py qui ne la relance pas."""
+    monkeypatch.setenv("CUCUMBER_CLEANUP_PROOF", "1")
+    state = _coverage_state()
+    state["lots"][0]["ids"].append("sp-d")
+    assert cs.coverage_rows(state, [{"id": "sp-d", "libelle": "D"}])[0]["etat"] == "couverte"
+    # Scénarios verts sans preuve du nettoyage : à corriger (main.py les reprend)
+    del state["lots"][0]["execution"]["scenarios"]["x"]["niveaux"]
+    row = cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}])[0]
+    assert row["etat"] == "a_corriger" and "nettoyage" in row["resultat"]
+
+
+def test_coverage_rows_green_lot_failing_in_newer_full_run(monkeypatch):
+    """Lot vert mais scénario de sa feature en échec au dernier run complet (plus récent) : à corriger."""
+    monkeypatch.setenv("CUCUMBER_CLEANUP_PROOF", "1")
+    state = _coverage_state()
+    state["lots"][0]["execution"]["scenarios"]["x"]["build"] = "https://jenkins/job/X/10"
+    run = {"numero": 3, "build": 12, "url": "u", "resultats": {"a.feature::1": {"statut": "passe"},
+                                                  "a.feature::témoin": {"statut": "echoue", "step": "CONTENT- X"}}}
+    row = cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}], run)[0]
+    assert row["etat"] == "a_corriger" and "build 12" in row["resultat"] and "témoin" in row["resultat"]
+    assert row["import"] == 3
+    # Lot vérifié après le run complet : son résultat, plus récent, l'emporte
+    run["build"] = 9
+    assert cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}], run)[0]["etat"] == "couverte"
+    # Run complet tout vert : reste couverte
+    run.update(build=12, resultats={"a.feature::1": {"statut": "passe"}})
+    assert cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}], run)[0]["etat"] == "couverte"
+
+
+def test_running_run_describes_current_run_in_plain_words():
+    from datetime import datetime
+    holder = {"debut": "2026-12-01T14:04:47",
+              "commande": "--step generate-cucumber-client --specifics sp-a,sp-b --reprise"}
+    journal = ["[CUCUMBER] Lot 1 : vérification sur Jenkins (build 560)", "===== 14:07:41 relais 1, étape 2"]
+    run = cs.running_run(holder, {"sp-a": "EPO-2412 — Appairage", "sp-b": "EPO-2412 — Appairage"},
+                                      journal, now=datetime(2026, 12, 1, 15, 10, 0))
+    assert run == {"quoi": "EPO-2412 — Appairage", "duree": "1 h 05 min",
+                   "etape": "Lot 1 : vérification sur Jenkins (build 560)"}
+    assert cs.running_run({}, {}, journal) == {}
+    assert cs.running_run({"commande": "--init-only"}, {}, [])["quoi"] == "run d'initialisation"

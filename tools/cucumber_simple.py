@@ -360,6 +360,99 @@ def merge_features(previous: list, current: list) -> list:
     return [line for line in previous or [] if line.get("id") not in ids] + list(current)
 
 
+# ---------------------------------------------------------------------------
+# Étape 5 : vue de couverture (ce qui est déjà couvert par un test, ce qui ne l'est pas)
+# ---------------------------------------------------------------------------
+
+COVERAGE_STATES = {"a_corriger": "⚠️ À corriger", "non_couverte": "⭕ Non couverte", "couverte": "✅ Couverte"}
+
+
+def _build_number(value) -> int:
+    found = re.search(r"(\d+)/?$", str(value or ""))
+    return int(found.group(1)) if found else 0
+
+
+def last_full_run(client: str) -> dict:
+    """
+    Dernier run complet importé (tous les scénarios du client, run de livraison) : {numero, build, url, resultats}
+    ; {} s'il n'y en a pas. Les imports sont parcourus du plus récent au plus ancien.
+    """
+    from tools import cucumber_import
+    for entry in sorted(cucumber_import.load_index(client).get("imports") or [], key=lambda e: -int(e["numero"])):
+        analysis = cucumber_import.load_analysis(client, entry["numero"])
+        if analysis.get("run_complet"):
+            return {"numero": entry["numero"], "build": _build_number(entry.get("build") or analysis.get("build")),
+                    "url": entry.get("url") or "", "resultats": analysis.get("resultats") or {}}
+    return {}
+
+
+def _full_run_failure(lots: list, full_run: dict) -> str:
+    """
+    Échec, au dernier run complet, d'un scénario des fichiers .feature écrits par `lots` ('' sinon). Ignoré si un lot
+    a été vérifié après ce run (son résultat est plus récent).
+    """
+    if not full_run:
+        return ""
+    lot_builds = [_build_number(s.get("build")) for lot in lots
+                  for s in ((lot.get("execution") or {}).get("scenarios") or {}).values()]
+    if lot_builds and max(lot_builds) > full_run["build"]:
+        return ""
+    files = {f for lot in lots for f in lot.get("fichiers") or [] if f.endswith(".feature")}
+    failed = [(k.split("::", 1)[1], r) for k, r in full_run["resultats"].items()
+              if k.split("::", 1)[0] in files and r.get("statut") == "echoue"]
+    if not failed:
+        return ""
+    title, result = failed[0]
+    more = f" (+{len(failed) - 1} autre(s))" if len(failed) > 1 else ""
+    return (f"Échoue au dernier run complet (build {full_run['build']}) : « {title} »{more} — "
+            f"{result.get('step') or result.get('message') or 'échec'}")
+
+
+def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
+    """
+    Une ligne par fonctionnalité de l'étape 5 : {id, libelle, etat, resultat}. `etat` : « couverte » (test vert,
+    vérifié par exécution), « a_corriger » (test écrit mais pas vert) ou « non_couverte » (aucun test écrit). Même
+    règle que la relance de main.py (cucumber_tools.mark_reprise : dernier lot écrit, vert selon lot_green), pour
+    qu'une fonctionnalité affichée « à corriger » soit bien reprise quand on la lance. Une fonctionnalité verte dont un
+    scénario échoue au dernier run complet (`full_run`, last_full_run) plus récent que ses lots passe « à corriger ».
+    Ordre : à corriger, puis non couvertes, puis couvertes ; ordre de `features` conservé dans chaque groupe.
+    """
+    from tools import cucumber_tools
+    rows = []
+    for feature in features or []:
+        ids = [i for i in feature["id"].split(",") if i]
+        lots = {i: cucumber_tools.latest_written_lot(state or {}, i) for i in ids}
+        row = {"id": feature["id"], "libelle": feature["libelle"]}
+        if not any(lots.values()):
+            rows.append({**row, "etat": "non_couverte", "resultat": "Aucun test pour l'instant."})
+            continue
+        red = [i for i in ids if not (lots[i] and cucumber_tools.lot_green(lots[i]))]
+        failure = "" if red else _full_run_failure([lot for lot in lots.values() if lot], full_run)
+        if failure:
+            # Lot vert pour main.py (--reprise ne le relancerait pas) : corrigé depuis cet import (--from-import)
+            rows.append({**row, "etat": "a_corriger", "resultat": failure, "import": full_run["numero"]})
+            continue
+        if not red:
+            scenarios = {k for lot in lots.values() for k in ((lot.get("execution") or {}).get("scenarios") or {})}
+            rows.append({**row, "etat": "couverte",
+                         "resultat": f"{len(scenarios)} scénario(s) vert(s), vérifié(s) par exécution."})
+            continue
+        detail = feature_result(state, red[0]) if lots[red[0]] else {"vert": False,
+                                                                     "resultat": "Aucun test pour cette tâche."}
+        why = ("Scénarios verts, mais le nettoyage n'est pas encore prouvé (deux runs sans restauration)."
+               if detail["vert"] else detail["resultat"])
+        prefix = f"{len(ids) - len(red)}/{len(ids)} tâche(s) verte(s) — " if len(ids) > 1 else ""
+        rows.append({**row, "etat": "a_corriger", "resultat": prefix + why})
+    order = list(COVERAGE_STATES)
+    return sorted(rows, key=lambda r: order.index(r["etat"]))
+
+
+def coverage_counts(rows: list) -> dict:
+    """Nombre de fonctionnalités par état : {couverte, a_corriger, non_couverte, total}."""
+    counts = {key: sum(1 for r in rows if r["etat"] == key) for key in COVERAGE_STATES}
+    return {**counts, "total": len(rows)}
+
+
 # Schéma des runs Jenkins attribué à chaque build : le job prend un slot libre du pool (« Build running on slot N »)
 # et joue les tests sur le schéma de ce slot (cucumber_customer_<N>), partagé par les runs de tous les clients. Le
 # conteneur « dropschema » ne recrée que le schéma des tests du Standard (cucumber_spec_<N>), jamais celui du slot :
@@ -420,3 +513,29 @@ def client_no_init_warning(client_name: str) -> str:
     finally:
         db_tools.set_profile(previous)
     return no_init_warning(proof, target, schema)
+
+
+def running_run(holder: dict, labels: dict, journal_lines: list, now: datetime = None) -> dict:
+    """
+    Run en cours sur le client, en clair pour l'IHM : {quoi, duree, etape}. holder : verrou de main.py
+    (cucumber_lock.holder, {} si aucun run) ; labels : {id de spec: libellé} ; journal_lines : fin du journal du run.
+    """
+    if not holder:
+        return {}
+    command = holder.get("commande") or ""
+    match = re.search(r"--specifics\s+(\S+)", command)
+    names = list(dict.fromkeys(labels.get(i, i) for i in (match.group(1).split(",") if match else []) if i))
+    what = ", ".join(names) or ("run d'initialisation" if "--init-only" in command else "génération Cucumber")
+    try:
+        seconds = int(((now or datetime.now()) - datetime.fromisoformat(holder.get("debut") or "")).total_seconds())
+        duration = f"{seconds // 3600} h {seconds % 3600 // 60:02d} min" if seconds >= 3600 else f"{seconds // 60} min"
+    except ValueError:
+        duration = ""
+    step = ""
+    for line in reversed(journal_lines or []):
+        # Dernière ligne parlante : ni séparateur ni ligne du relais, sans le préfixe technique « [TAG] »
+        text = re.sub(r"^\[[^\]]+\]\s*", "", line.strip().strip("=").strip())
+        if text and not line.lstrip().startswith("====="):
+            step = text if len(text) <= 160 else text[:160].rsplit(" ", 1)[0] + "…"
+            break
+    return {"quoi": what, "duree": duration, "etape": step}
