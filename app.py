@@ -1529,44 +1529,60 @@ def render_simple_tests(ctx: dict, step: dict) -> None:
     anticipation = load_anticipation_result(ctx["client"])
     risky = anticipation.get("a_risque") or {}
     render_anticipation(ctx, anticipation, step["etat"] == "bloquee")
-    chosen = st.multiselect("Fonctionnalités à tester", [f["id"] for f in features],
-                            format_func=lambda i: next(f["libelle"] for f in features if f["id"] == i)
-                            + (" — ⚠ à risque" if risky.get(i) else ""),
-                            key=f"cs_features_{ctx['client']}", disabled=step["etat"] == "bloquee")
-    for spec_id in chosen:
-        for reason in (risky.get(spec_id) or [])[:3]:
-            st.warning(f"« {spec_id} » à risque avant génération : {reason}", icon=":material/warning:")
+    chosen, coverage = render_coverage(ctx["client"], features, risky, step["etat"] == "bloquee")
+    covered = {i for i, r in coverage.items() if r["etat"] == "couverte"}
     branch = ((cucumber_tools.load_state(ctx["client"]).get("simple") or {}).get("depot") or {}).get(
         "detail", {}).get("branche", "")
-    st.caption(f"Générées et vérifiées une par une, à partir de la branche {branch or 'de la version'}. Une "
-               f"fonctionnalité déjà générée est REPRISE (son test existant est vérifié puis corrigé, jamais réécrit ; "
-               f"un test déjà vert n'est pas relancé).")
+    if chosen and set(chosen) <= covered:
+        st.info("Toutes les fonctionnalités cochées sont déjà couvertes : leur test vert ne sera pas relancé. "
+                "Cochez « Nouvelle génération » pour les réécrire.", icon=":material/info:")
     renew = st.checkbox("Nouvelle génération (écrase les tests générés)", key=f"cs_renew_{ctx['client']}",
                         help="Repart de la branche de la version : les tests déjà générés, verts compris, sont "
                              "réécrits. Les leçons du client et l'historique des coûts sont conservés.")
     confirmed = renew and st.checkbox("Je confirme : les tests générés seront écrasés",
                                       key=f"cs_renew_ok_{ctx['client']}")
-    for spec_id in chosen:
-        cost = cucumber_simple.spec_cost(ctx["client"], spec_id)
-        if cost:
-            st.caption(f"Coût cumulé de « {spec_id} » : {cost:.2f} $")
+    cost = sum(cucumber_simple.spec_cost(ctx["client"], spec_id) for spec_id in chosen)
+    if cost:
+        st.caption(f"Déjà dépensé pour ces fonctionnalités : {cost:.2f} $. Générées une par une depuis la branche "
+                   f"{branch or 'de la version'} ; un test existant est corrigé, jamais réécrit.")
     running = bool(cucumber_lock.holder(ctx["client"]))
-    if st.button("Générer et vérifier les tests", type="primary", icon=":material/play_arrow:",
+    if st.button(f"Générer et vérifier les tests ({len(chosen)})" if chosen else "Générer et vérifier les tests",
+                 type="primary", icon=":material/play_arrow:",
+                 help="Un run est déjà en cours (bandeau en haut de la page)." if running else
+                 "Cochez d'abord les fonctionnalités à tester." if not chosen else None,
                  key=f"cs_tests_{ctx['client']}",
-                 help="Un run est déjà en cours (bandeau en haut de la page)." if running else None,
                  disabled=running or step["etat"] == "bloquee" or not chosen or not branch
                  or (renew and not confirmed)):
         labels = {f["id"]: f["libelle"] for f in features}
         lines = []
         for index, spec_id in enumerate(chosen):
-            st.caption(f"{index + 1}/{len(chosen)} — {labels[spec_id]}")
             no_init = [] if cucumber_simple.init_enabled(
                 cucumber_tools.load_state(ctx["client"]).get("simple") or {}) else ["--no-init"]
             current = cucumber_tools.load_state(ctx["client"])
             before = cucumber_simple.lots_signature(current, spec_id)
-            code = run_main_step(ctx["cmd"] + ["--cucumber-base-branch", branch, "--specifics", spec_id]
-                                 + cucumber_simple.generation_mode(current, spec_id, renew and confirmed and not index)
-                                 + no_init)
+            title = f"{index + 1}/{len(chosen)} — {labels[spec_id]}"
+            started = datetime.now()
+            # Encadré visible sous le bouton : dernière ligne du journal en direct (un run dure plusieurs minutes,
+            # parfois sans rien écrire pendant les analyses préalables)
+            with st.status(f"En cours : {title}", expanded=True) as box:
+                st.caption("Plusieurs minutes à plusieurs heures selon les runs Jenkins. Fermer la page "
+                           "n'arrête pas la génération (« Travaux en cours »).")
+                live = st.empty()
+
+                def show(line: str) -> None:
+                    text = line.strip().strip("=").strip()
+                    if text:
+                        minutes = int((datetime.now() - started).total_seconds() // 60)
+                        live.markdown(f"`{minutes} min` — {text[:220]}")
+
+                from_import = (coverage.get(spec_id) or {}).get("import")
+                # Test vert pour son lot mais en échec au dernier run complet : corrigé depuis cet import
+                mode = (["--complete", "--from-import", str(from_import)] if from_import and not (renew and confirmed)
+                        else cucumber_simple.generation_mode(current, spec_id, renew and confirmed and not index))
+                code = run_main_step(ctx["cmd"] + ["--cucumber-base-branch", branch, "--specifics", spec_id]
+                                     + mode + no_init, on_line=show)
+                box.update(label=f"Terminé : {title}" if code == 0 else f"Arrêté (code {code}) : {title}",
+                           state="complete" if code == 0 else "error", expanded=False)
             after = cucumber_simple.lots_signature(cucumber_tools.load_state(ctx["client"]), spec_id)
             if code != 0 and (code in (2, 3) or after == before):
                 # Arrêt avant le résultat (environnement, interruption, erreur) : jamais celui d'un run précédent
@@ -1586,9 +1602,68 @@ def render_simple_tests(ctx: dict, step: dict) -> None:
             state, "tests", "ok" if green == len(lines) else "echec",
             f"{green}/{len(lines)} fonctionnalité(s) verte(s) sur cette exécution.", {"fonctionnalites": merged})
         cucumber_tools.save_state(ctx["client"], state)
+        # Message gardé pour le passage suivant : sans lui, un run où tout était déjà vert semble n'avoir rien fait
+        st.session_state[f"cs_last_message_{ctx['client']}"] = (
+            f"{green}/{len(lines)} fonctionnalité(s) verte(s). " + " ".join(
+                f"{'✅' if line['vert'] else '⚠️'} {line['libelle']} : {line['resultat']}" for line in lines))
         st.rerun()
-    for line in (step["detail"].get("fonctionnalites") or []):
-        st.markdown(("✔ " if line.get("vert") else "✖ ") + f"**{line.get('libelle', '')}** — {line.get('resultat', '')}")
+
+
+def render_coverage(client: str, features: list, risky: dict, disabled: bool) -> tuple:
+    """
+    Vue de couverture de l'étape 5 : compteurs, barre de progression, filtre et tableau à cocher. Renvoie
+    (identifiants cochés, {identifiant: ligne de couverture}) ; la sélection est gardée quand on change de filtre.
+    """
+    def short(text: str, size: int = 140) -> str:
+        """Une phrase lisible dans le tableau : le détail technique complet reste dans le journal."""
+        text = re.split(r" \(echoue :| — java\.| — Traceback", text, maxsplit=1)[0].strip()
+        return text if len(text) <= size else text[:size].rsplit(" ", 1)[0] + "…"
+
+    message = st.session_state.pop(f"cs_last_message_{client}", "")
+    if message:
+        st.success(f"Dernière exécution terminée — {message}", icon=":material/task_alt:")
+    full_run = cucumber_simple.last_full_run(client)
+    rows = cucumber_simple.coverage_rows(cucumber_tools.load_state(client), features, full_run)
+    counts = cucumber_simple.coverage_counts(rows)
+    col_ok, col_fix, col_none = st.columns(3)
+    col_ok.metric("✅ Couvertes", counts["couverte"])
+    col_fix.metric("⚠️ À corriger", counts["a_corriger"], help="Un test existe mais il n'est pas vert.")
+    col_none.metric("⭕ Non couvertes", counts["non_couverte"], help="Aucun test Cucumber pour l'instant.")
+    share = counts["couverte"] / counts["total"] if counts["total"] else 0
+    st.progress(share, text=f"{counts['couverte']} fonctionnalité(s) couverte(s) sur {counts['total']} "
+                            f"({share:.0%})")
+    if full_run:
+        st.caption(f"Tient compte du dernier run complet : [build {full_run['build']}]({full_run['url']}).")
+    filters = {"Toutes": None, **{label: key for key, label in cucumber_simple.COVERAGE_STATES.items()}}
+    chosen_filter = st.segmented_control("Afficher", list(filters), default="Toutes",
+                                         key=f"cs_filter_{client}", label_visibility="collapsed") or "Toutes"
+    visible = [r for r in rows if filters[chosen_filter] in (None, r["etat"])]
+    selection = st.session_state.setdefault(f"cs_selection_{client}", set())
+    selection &= {r["id"] for r in rows}
+    by_id = {r["id"]: r for r in rows}
+    if not visible:
+        st.caption("Aucune fonctionnalité dans cette catégorie.")
+        return [r["id"] for r in rows if r["id"] in selection], by_id
+    table = [{"Tester": r["id"] in selection, "Statut": cucumber_simple.COVERAGE_STATES[r["etat"]],
+              "Fonctionnalité": r["libelle"],
+              "Résultat": short(("⚠ À risque : " + risky[r["id"]][0] + " — " if risky.get(r["id"]) else "")
+                                + r["resultat"])}
+             for r in visible]
+    edited = st.data_editor(
+        table, hide_index=True, width="stretch", disabled=["Statut", "Fonctionnalité", "Résultat"] if
+        not disabled else True, key=f"cs_table_{client}_{chosen_filter}",
+        column_config={
+            "Tester": st.column_config.CheckboxColumn("Tester", width="small",
+                                                      help="Cochez pour générer ou corriger le test."),
+            "Statut": st.column_config.TextColumn("Statut", width="small"),
+            "Fonctionnalité": st.column_config.TextColumn("Fonctionnalité", width="large"),
+            "Résultat": st.column_config.TextColumn("Résultat", width="medium")})
+    for row, line in zip(visible, edited):
+        (selection.add if line["Tester"] else selection.discard)(row["id"])
+    chosen = [r["id"] for r in rows if r["id"] in selection]
+    st.caption(f"{len(chosen)} fonctionnalité(s) cochée(s)." if chosen else
+               "Cochez les fonctionnalités à générer ou à corriger.")
+    return chosen, by_id
 
 
 def simple_feature_labels(client: str) -> dict:
@@ -1623,7 +1698,7 @@ def render_running_run(client: str) -> None:
             icon=":material/hourglass_top:")
 
 
-SIMPLE_RENDERERS = {"projet": render_simple_project, "depot": render_simple_depot, "base": render_simple_base,
+SIMPLE_RENDERERS = {"projet":render_simple_project, "depot": render_simple_depot, "base": render_simple_base,
                     "init": render_simple_init, "tests": render_simple_tests}
 
 

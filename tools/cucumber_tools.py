@@ -171,6 +171,12 @@ def latest_written_lot(state: dict, spec_id: str) -> dict:
     return max(written, key=lambda lot: lot["numero"]) if written else {}
 
 
+def spec_feature_files(state: dict, spec_ids: list) -> set:
+    """Fichiers .feature écrits par le dernier lot de chacun des spécifiques `spec_ids`."""
+    return {f for spec_id in spec_ids for f in latest_written_lot(state, spec_id).get("fichiers") or []
+            if f.endswith(".feature")}
+
+
 def lot_green(lot: dict) -> bool:
     """Lot dont tous les scénarios exécutés sont verts sur Jenkins (statut « pertinent »)."""
     scenarios = list(((lot.get("execution") or {}).get("scenarios") or {}).values())
@@ -712,8 +718,11 @@ def standard_catalogue(cucumber_std_dir: str, odatio_version: str) -> dict:
              for name in ("catalogue_std", "steps_std", "features_std")}
     meta_file = os.path.join(STD_CACHE_DIR, f"catalogue_std_{version}.json")
     meta = _read_json(meta_file, {}) or {}
+    # Chemins enregistrés comparés aux chemins actuels : après un déplacement du dossier de données (agent-scrum-master
+    # → agent-data), le cache et son sommaire .md (lu par l'agent) citeraient des exemples dans un dossier disparu.
     if meta.get("head") == head and meta.get("format") == STD_CATALOGUE_FORMAT and all(
-            os.path.exists(p) for p in paths.values()):
+            os.path.exists(p) and meta.get(name) == p for name, p in paths.items()) and all(
+            os.path.exists(e) for e in meta.get("examples") or []):
         return meta
     catalogue = extract_cucumber(cucumber_std_dir, "HEAD")
     steps, features = catalogue["steps"], catalogue["features"]
@@ -2274,7 +2283,9 @@ def std_step_code(cucumber_std_dir: str, odatio_version: str) -> dict:
     sources = os.path.join(STD_CACHE_DIR, f"sources_{version}")
     meta = _read_json(meta_file, {}) or {}
     if meta.get("head") == head and meta.get("format") == STEP_CODE_FORMAT and os.path.isdir(sources):
-        return meta
+        # Dossier recalculé, jamais celui du cache : après un déplacement du dossier de données (agent-scrum-master
+        # → agent-data), le chemin absolu enregistré pointe vers un dossier qui n'existe plus.
+        return {**meta, "sources": sources}
     tree = {p: b for p, b in ls_tree(cucumber_std_dir, "HEAD").items()
             if "src/test/" in f"/{p}" and p.endswith(SOURCE_SUFFIXES)}
     texts = blob_texts(cucumber_std_dir, tree.values())

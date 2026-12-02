@@ -1074,6 +1074,8 @@ def read_db_journal(path: str) -> list:
 
 
 XLSM_TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "xlsm_tool.py")
+# Outils du code de l'agent, jamais du dossier de données (workspace_dir = AGENT_DATA_DIR, sans tools/)
+COMPILE_TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "cucumber_compile.py")
 
 
 def xlsm_command() -> str:
@@ -1614,8 +1616,15 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
     seuil dépassé ou échec côté test persistant : lot["arret"] (décision humaine), rien n'est désactivé.
     Résultat dans lot["execution"], lot["a_revoir"], lot["faibles"].
     """
-    scenarios, kinds = dict(lot["tags"]), lot.get("types") or {}
     number = lot["numero"]
+    # Tags réellement posés dans les features du lot : scénario ajouté par une correction (témoin), tag en double
+    synced = cucumber_verify.sync_lot_tags(worktree, files, client, number, lot.get("tags") or {})
+    added = sorted(set(synced) - set(lot.get("tags") or {}))
+    if synced != lot.get("tags"):
+        print(f"[LOT {label}] 🏷️ Tags du lot resynchronisés avec ses features" +
+              (f" : {', '.join(added)} ajouté(s)" if added else "") + ".")
+        lot["tags"] = synced
+    scenarios, kinds = dict(lot["tags"]), lot.get("types") or {}
     conventions = (context or {}).get("conventions") or {}
     # Tags d'init du client (vide : option « Initialisation » décochée), rejoués dans chaque run du lot
     init_tags = (context or {}).get("init_tags", "")
@@ -3121,7 +3130,7 @@ def fix_own_init(client: str, worktree: str, init: dict, verify_mode: str, init_
     agent_compile = ""
     if compile_cmd and os.getenv("CUCUMBER_AGENT_COMPILE", "1").strip() != "0":
         cucumber_compile.write_context(client, worktree, cucumber_std_dir, compile_cmd)
-        agent_compile = f'"{python_exe}" "{os.path.join(workspace_dir, "tools", "cucumber_compile.py")}" {client}'
+        agent_compile = f'"{python_exe}" "{COMPILE_TOOL}" {client}'
     values = {"client_name": client, "token_saving_rules": token_saving_rules, "worktree": worktree,
               "donnees_test": cucumber_test_data.prompt_block(profile),
               "java_std": std_java["java_std"], "sources_std": step_code["sources"],
@@ -6255,7 +6264,10 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             print(f"[CUCUMBER] Import n° {args.from_import} : " + (analysis.get("non_analyse") or
                   "aucune correction proposée (ou import inconnu)") + ".")
             return 0
-        new_lots = cucumber_import.add_correction_lots(state, analysis)
+        # Fonctionnalités choisies (IHM, --specifics) : seuls les scénarios de leurs fichiers .feature sont corrigés
+        wanted = [i.strip() for i in (args.specifics or "").split(",") if i.strip()]
+        files = cucumber_tools.spec_feature_files(state, wanted) if wanted else None
+        new_lots = cucumber_import.add_correction_lots(state, analysis, files)
         print(f"[CUCUMBER] Import n° {args.from_import} : {len(new_lots)} lot(s) « correction » ajouté(s) ("
               f"{sum(len(lot['corrections']) for lot in new_lots)} scénario(s)), lots précédents conservés.")
     elif reprise_state:
@@ -6551,7 +6563,7 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
     agent_compile = ""
     if compile_cmd and os.getenv("CUCUMBER_AGENT_COMPILE", "1").strip() != "0":
         cucumber_compile.write_context(client, worktree, local_cucumber_std_repo, compile_cmd)
-        agent_compile = f'"{python_exe}" "{os.path.join(workspace_dir, "tools", "cucumber_compile.py")}" {client}'
+        agent_compile = f'"{python_exe}" "{COMPILE_TOOL}" {client}'
     fixed_values["compilation_agent"] = agent_compilation_block(agent_compile)
     print(f"[CUCUMBER] Compilation par l'agent pendant les lots : "
           f"{'oui' if agent_compile else 'non (CUCUMBER_AGENT_COMPILE=0 ou pas de CUCUMBER_COMPILE_CMD)'} | "

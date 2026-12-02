@@ -142,8 +142,13 @@ def repo_files(worktree: str) -> set:
     Fichiers suivis ou nouveaux (non ignorés) du worktree : ceux que le patch livre au dépôt client. Sortie de build
     (target/) exclue même sans .gitignore (dépôt client neuf) : ses copies de features ne sont pas des features.
     """
-    out = _git(worktree, "ls-files", "-co", "--exclude-standard", "-z").stdout
-    return {p for p in out.split("\0") if p and not p.startswith("target/") and "/target/" not in p}
+    result = _git(worktree, "ls-files", "-co", "--exclude-standard", "-z")
+    if result.returncode != 0 and os.path.exists(os.path.join(worktree, ".git")):
+        # Sans cette garde, un worktree cassé (.git présent, gitdir introuvable) rend un ensemble vide : tous les
+        # fichiers sont alors déclarés « absents » et la correction boucle, facturée, sur des erreurs qu'elle ne peut
+        # pas corriger. Un dossier sans .git (hors dépôt) garde l'ensemble vide.
+        raise RuntimeError(f"git ls-files impossible dans {worktree} : {(result.stderr or '').strip()[:300]}")
+    return {p for p in result.stdout.split("\0") if p and not p.startswith("target/") and "/target/" not in p}
 
 
 def std_data_index(cucumber_std_dir: str) -> dict:

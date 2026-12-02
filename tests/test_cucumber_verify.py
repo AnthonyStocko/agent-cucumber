@@ -247,6 +247,36 @@ def test_tag_scenarios_tags_preceding_setup(tmp_path):
     assert "@agent_" not in strip_agent_tags(path.read_text(encoding="utf-8"), "clientx")
 
 
+def test_tag_scenarios_never_reuses_a_tag_already_in_another_feature(tmp_path):
+    # Le scénario de b.feature porte déjà @…_6_1 (run précédent) : le nouveau scénario de a.feature, traité en
+    # premier, reçoit un autre numéro (cas réel : deux scénarios du lot 6 sous @agent_canson_6_1)
+    a, b = (f"src/test/resources/cucumber/features/clientx/{n}.feature" for n in "ab")
+    for rel, body in ((a, "  Scenario: Demande\n    Then X\n"),
+                      (b, "  @agent_clientx_6 @agent_clientx_6_1\n  Scenario: Compte rendu\n    Then Y\n")):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("Feature: F\n\n" + body, encoding="utf-8")
+    tagged = cv.tag_scenarios(str(tmp_path), [{"fichier": a, "titre": "Demande"},
+                                              {"fichier": b, "titre": "Compte rendu"}], "clientx", 6)
+    assert tagged == {"@agent_clientx_6_2": f"{a}::Demande", "@agent_clientx_6_1": f"{b}::Compte rendu"}
+
+
+def test_sync_lot_tags_adds_written_scenario_and_renumbers_duplicate(tmp_path):
+    a, b = (f"src/test/resources/cucumber/features/clientx/{n}.feature" for n in "ab")
+    (tmp_path / a).parent.mkdir(parents=True)
+    (tmp_path / a).write_text("Feature: F\n\n  @agent_clientx_6 @agent_clientx_6_1\n  Scenario: Demande\n    Then X\n",
+                              encoding="utf-8")
+    (tmp_path / b).write_text("Feature: F\n\n  @agent_clientx_4_1 @agent_clientx_6 @agent_clientx_6_1\n"
+                              "  Scenario: Compte rendu\n    Then Y\n\n"
+                              "  @agent_clientx_6 @agent_clientx_6_2\n  Scenario: Témoin\n    Then Z\n", encoding="utf-8")
+    known = {"@agent_clientx_6_1": f"{b}::Compte rendu"}
+    synced = cv.sync_lot_tags(str(tmp_path), [a, b], "clientx", 6, known)
+    # Le scénario connu garde son tag ; le témoin écrit par une correction est repris ; le doublon est renuméroté
+    assert synced == {"@agent_clientx_6_1": f"{b}::Compte rendu", "@agent_clientx_6_2": f"{b}::Témoin",
+                      "@agent_clientx_6_3": f"{a}::Demande"}
+    assert "  @agent_clientx_6 @agent_clientx_6_3\n  Scenario: Demande" in (tmp_path / a).read_text(encoding="utf-8")
+    assert cv.sync_lot_tags(str(tmp_path), [a, b], "clientx", 6, synced) == synced
+
+
 def test_unjudged_statuses_counted_apart():
     state = {"lots": [{"numero": 1, "execution": {"scenarios": {
         "@a_1": {"id": "f::A", "statut": "environnement", "motif": "", "niveaux": {"client": ["env", ""]}},

@@ -440,12 +440,27 @@ FAILED_STATUSES = ("invalide",)
 def spec_verification(lot: dict) -> dict:
     """Statuts de vérification des scénarios de chaque spécifique du lot : {id du spécifique: [statut, ...]}."""
     from tools.cucumber_verify import scenario_id
-    spec_of = {scenario_id(s.get("fichier", ""), s.get("titre", "")): s.get("spec")
-               for s in ((lot.get("indicateurs") or {}).get("scenarios") or []) if isinstance(s, dict)}
+    specs_of = {}
+    for s in ((lot.get("indicateurs") or {}).get("scenarios") or []):
+        if isinstance(s, dict) and s.get("spec"):
+            specs_of.setdefault(scenario_id(s.get("fichier", ""), s.get("titre", "")), []).append(s["spec"])
+    # Un même scénario peut couvrir plusieurs spécifiques : ceux que les résultats du lot lui attribuent
+    # (« Feature / Scénario » dans le même fichier) comptent aussi
+    executed = [item.get("id", "") for item in ((lot.get("execution") or {}).get("scenarios") or {}).values()]
+    for result in lot.get("resultats") or []:
+        for declared in result.get("scenarios") or []:
+            if not isinstance(declared, dict) or not result.get("id"):
+                continue
+            for identifier in executed:
+                rel, _, title = identifier.partition("::")
+                if (declared.get("fichier") == rel and title
+                        and (declared.get("nom") or "").strip().endswith(f"/ {title}")):
+                    specs = specs_of.setdefault(identifier, [])
+                    if result["id"] not in specs:
+                        specs.append(result["id"])
     out = {}
     for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
-        spec = spec_of.get(item.get("id"))
-        if spec:
+        for spec in specs_of.get(item.get("id")) or []:
             out.setdefault(spec, []).append(item.get("statut", ""))
     return out
 

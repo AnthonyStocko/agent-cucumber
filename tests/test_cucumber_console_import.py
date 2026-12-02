@@ -74,6 +74,32 @@ def test_console_results_without_json_report():
     assert failed["statut"] == "echoue" and failed["nature"] == "assertion"
     assert failed["step"] == "CONTENT- <X> unités de manutention répondant aux caractéristiques"
     assert failed["message"].startswith("java.lang.AssertionError: Il n'existe pas 1 enregistrement(s)")
+    assert failed["phase"] == "then"
+
+
+def test_console_failure_phase_lets_mutation_retry_keep_technical_then():
+    # Mutation lue dans la console (pas de rapport JSON) : Then muté rejeté par le serveur (énumération inconnue). Sa
+    # phase doit être « then », sinon la reprise qui le laisse intact (technical_then_failures) ne part jamais
+    step = 'MESS- Existence d\'un "1"ème message pour la reference "REF_MUT"'
+    console = "\n".join(STAMP + line for line in [
+        f"Scenario: {KO}   # {FEATURE}:20",
+        "  Given INIT- un contexte                       # cucumber.A.a()",
+        f"  When TLS- Intégration de messages          # cucumber.A.b()",
+        f"  Then {step}   # cucumber.A.c(java.lang.String)",
+        "    | genericMessage | resultCode |",
+        "    | X_MUT          | OK_MUT     |",
+        f"[ERROR] Retours fictifs.{KO} -- Time elapsed: 3.2 s <<< ERROR!",
+        "java.lang.RuntimeException: 500 - No enum constant ResultCode.OK_MUT",
+        f"\tat ✽.{step}(file:///home/jenkins/workspace/spec/{FEATURE}:24)",
+        "[INFO] BUILD FAILURE"])
+    failed = ci.console_results(console)[(FEATURE, KO)]
+    assert (failed["statut"], failed["nature"], failed["phase"]) == ("echoue", "technique", "then")
+    from tools import cucumber_verify as cv
+    tag = "@agent_x_1_1"
+    levels = {tag: {"mutation": cv._level(failed, True)}}
+    assert levels[tag]["mutation"][0] == "nv"
+    assert cv.technical_then_failures({(FEATURE, KO): failed}, {tag: (FEATURE, KO)}, [tag], levels) == {
+        tag: cv._step_text(failed["step"])}
 
 
 def test_failed_agent_test_gets_a_correction_from_the_console(project):

@@ -104,6 +104,15 @@ def test_an_unverified_test_is_never_counted_as_covered():
     assert "aucun fichier écrit" in cucumber_bilan.lot_outcome(LOT, [], [], False, 1)["ligne"]
 
 
+def test_scenario_shared_by_two_specifics_covers_both():
+    # Les résultats du lot attribuent S2 à sp-2 et sp-3 ; les indicateurs n'en gardent qu'un (cas réel du lot 7)
+    lot = {**LOT, "resultats": [{"id": "sp-3", "statut": "couvert",
+                                 "scenarios": [{"nom": "Feature B / S2", "fichier": "b.feature"}]}]}
+    outcome = cucumber_bilan.lot_outcome(lot, [{"id": "sp-2", "statut": "couvert"},
+                                               {"id": "sp-3", "statut": "couvert"}], ["b.feature"], True, 2)
+    assert sorted(outcome["couverts"]) == ["sp-2", "sp-3"] and outcome["non_verifies"] == []
+
+
 def test_rejected_modifications_are_explained(tmp_path):
     ecarts = tmp_path / "x.patch.ecarts.txt"
     ecarts.write_text("Modifications de l'agent non livrées (à reprendre si besoin) :\n"
