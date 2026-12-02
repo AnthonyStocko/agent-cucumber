@@ -406,3 +406,20 @@ def test_max_turns_resumes_the_session_once_for_the_final_answer(main_module, mo
     calls.clear()
     main_module.run_cucumber_claude("P", "opus", [], "60", "/r", "high")
     assert len(calls) == 1
+
+
+def test_summary_accepts_correction_lot_scenarios_without_step_counts(tmp_path, monkeypatch):
+    """Lot « correction » (scénarios {fichier, titre, spec, motifs} seulement) : récapitulatif écrit, compteurs à 0
+    (Canson, 02/12/2026 : KeyError 'steps_std' après la promotion du build 600)."""
+    monkeypatch.setattr(ct, "CACHE_ROOT", str(tmp_path))
+    monkeypatch.setattr(ct, "WORKSPACE_DIR", str(tmp_path))
+    full = {"fichier": "a.feature", "titre": "A", "spec": "sp-1", "motifs": [], "steps_std": 3, "steps_client": 1,
+            "steps_non_definis": 0, "endpoints": ["GET /x"]}
+    state = {"lots": [
+        {"numero": 1, "ids": ["sp-1"], "statut": "termine", "resultats": [{"id": "sp-1", "statut": "couvert"}],
+         "indicateurs": {"scenarios": [full]}},
+        {"numero": 2, "ids": [], "type": "correction", "statut": "termine", "import": 50,
+         "indicateurs": {"scenarios": [{"fichier": "b.feature", "titre": "B", "spec": "", "motifs": []}]}}]}
+    inventory = {"specifiques": [{"id": "sp-1", "libelle": "un", "fichiers": []}]}
+    text = open(ct.write_coverage_summary("clientx", inventory, state), encoding="utf-8").read()
+    assert "un" in text and "steps non définis : 0" in text

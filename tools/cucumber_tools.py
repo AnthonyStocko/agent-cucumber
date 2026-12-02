@@ -3850,7 +3850,11 @@ def write_coverage_summary(client_name: str, inventory: dict, state: dict) -> st
     lot_of = {i: lot for lot in lots for i in lot["ids"]}
     results = {r["id"]: r for lot in lots for r in lot.get("resultats", []) or []}
     selected = [i for lot in lots for i in lot["ids"]]
-    analysed = [s for lot in lots for s in (lot.get("indicateurs") or {}).get("scenarios", [])]
+    # Un lot « correction » ne porte que {fichier, titre, spec, motifs} pour ses scénarios (cucumber_import
+    # .add_correction_lots) : compteurs à 0 par défaut, sinon le récapitulatif plante après une livraison réussie
+    # (Canson, 02/12/2026 : KeyError 'steps_std' après la promotion du build 600)
+    analysed = [{"steps_std": 0, "steps_client": 0, "steps_non_definis": 0, "endpoints": [], **s}
+                for lot in lots for s in (lot.get("indicateurs") or {}).get("scenarios", [])]
     disabled = {(e["fichier"], e["titre"]): e for lot in lots for e in lot.get("a_revoir") or []}
     active = {}
     for s in analysed:
