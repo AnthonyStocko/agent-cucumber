@@ -278,3 +278,47 @@ def test_fixed_code_replaced_by_the_run_code_keeps_the_expected_values():
     # Valeur remplacée par autre chose qu'une variable du run : interdit
     other = run_code.replace('"$WMS_GROUP_PREPARATION_ORDER"', '"OP-2"')
     assert "valeur attendue modifiée sans justification" in ar.forbidden_changes(before, other, REL)[0]
+
+
+BL = (f"@WMS {CLIENT_TAG}\n"
+      "Feature: BL alloti\n\n"
+      "  @agent_clientx_12 @agent_clientx_12_1\n"
+      "  Scenario: OP alloti\n"
+      "    When PREPA- je mets en préparation\n"
+      "    Then REPORT- <X> documents générés répondant aux caractéristiques\n"
+      "      | X | refReportDoc.code | keys                                      |\n"
+      "      | 1 | SPC_BL_ALLOTI     | $containsIC{$WMS_PREPARATION_UNIT.code}   |\n\n"
+      "  @agent_clientx_12 @agent_clientx_12_2\n"
+      "  Scenario: OP non alloti\n"
+      "    When PREPA- je mets en préparation\n"
+      "    Then REPORT- <X> documents générés répondant aux caractéristiques\n"
+      "      | X | refReportDoc.code | keys                                      |\n"
+      "      | 0 | SPC_BL_ALLOTI     | $containsIC{$WMS_PREPARATION_UNIT.code}   |\n")
+
+
+def test_a_run_reference_swapped_in_a_filter_keeps_the_expected_values():
+    swapped = BL.replace("$WMS_PREPARATION_UNIT.code", "$WMS_GROUP_PREPARATION_ORDER.code")
+    assert ar.forbidden_changes(BL, swapped, REL) == []
+    # La valeur attendue (le nombre) changée en même temps reste interdite sans justification
+    count = swapped.replace("| 0 | SPC_BL_ALLOTI", "| 2 | SPC_BL_ALLOTI")
+    assert "valeur attendue modifiée" in ar.forbidden_changes(BL, count, REL)[0]
+    # Une référence du run ne devient pas un littéral
+    literal = BL.replace("$WMS_PREPARATION_UNIT.code", "ABC")
+    assert ar.forbidden_changes(BL, literal, REL)
+
+
+def test_check_corrections_restores_only_the_offending_scenario(tmp_path):
+    worktree = str(tmp_path)
+    path = os.path.join(worktree, REL)
+    write(path, BL)
+    before = ar.snapshot(worktree, [REL])
+    fixed = BL.replace("$WMS_PREPARATION_UNIT.code", "$WMS_GROUP_PREPARATION_ORDER.code")
+    broken = fixed.replace("| 0 | SPC_BL_ALLOTI", "| 2 | SPC_BL_ALLOTI")
+    write(path, broken)
+    errors = ar.check_corrections(worktree, before)
+    assert len(errors) == 1 and "OP non alloti" in errors[0] and "ce scénario" in errors[0]
+    with open(path, encoding="utf-8") as f:
+        now = f.read()
+    blocks = ar.scenario_blocks(now)
+    assert "$WMS_GROUP_PREPARATION_ORDER.code" in "\n".join(blocks[cv._title_key("OP alloti")][1])
+    assert blocks[cv._title_key("OP non alloti")][1] == ar.scenario_blocks(BL)[cv._title_key("OP non alloti")][1]

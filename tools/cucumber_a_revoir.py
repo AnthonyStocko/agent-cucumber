@@ -95,8 +95,8 @@ def background_steps(text: str) -> set:
     return steps
 
 
-def scenario_blocks(text: str) -> dict:
-    """{titre normalisé: (scénario, lignes du bloc)} : tags et commentaires au-dessus compris, jusqu'au suivant."""
+def _block_ranges(text: str) -> dict:
+    """{titre normalisé: (scénario, début, fin)} : lignes du bloc, tags et commentaires au-dessus compris."""
     lines = text.splitlines()
     parsed = parse_scenarios(text)
     starts = []
@@ -105,11 +105,14 @@ def scenario_blocks(text: str) -> dict:
         while start > 0 and lines[start - 1].strip().startswith(("@", "#")):
             start -= 1
         starts.append(start)
-    blocks = {}
-    for i, scenario in enumerate(parsed):
-        end = starts[i + 1] if i + 1 < len(parsed) else len(lines)
-        blocks[_title_key(scenario["titre"])] = (scenario, lines[starts[i]:end])
-    return blocks
+    return {_title_key(scenario["titre"]): (scenario, starts[i], starts[i + 1] if i + 1 < len(parsed) else len(lines))
+            for i, scenario in enumerate(parsed)}
+
+
+def scenario_blocks(text: str) -> dict:
+    """{titre normalisé: (scénario, lignes du bloc)} : tags et commentaires au-dessus compris, jusqu'au suivant."""
+    lines = text.splitlines()
+    return {key: (scenario, lines[start:end]) for key, (scenario, start, end) in _block_ranges(text).items()}
 
 
 def _assertions(scenario: dict) -> list:
@@ -176,6 +179,29 @@ def _run_code_kept(old: tuple, now: list, given: set) -> bool:
     return _kept(_as_run(old, missing), [_as_run(a, missing) for a in now])
 
 
+_RUN_REFERENCE = re.compile(r"\$[A-Z][A-Z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def _as_reference(assertion: tuple) -> tuple:
+    """Assertion où chaque référence à une donnée du run ($WMS_X, $WMS_X.code) devient un même jeton."""
+    def norm(value: str) -> str:
+        return _RUN_REFERENCE.sub(_RUN, value)
+    text, pairs = assertion
+    return (_QUOTED.sub(lambda m: f'"{norm(m.group(1))}"', text), {(h, norm(v)) for h, v in pairs})
+
+
+def _run_reference_kept(old: tuple, now: list) -> bool:
+    """
+    Assertion gardée à la donnée du run près : « $WMS_PREPARATION_UNIT.code » remplacé par
+    « $WMS_GROUP_PREPARATION_ORDER.code » dans un filtre (keys…) change l'objet cherché, pas la valeur attendue :
+    les valeurs fixes (nombre, statut, code en dur) restent les mêmes. Une référence ne remplace pas un littéral
+    (cas de _run_code_kept) et un littéral ne remplace pas une référence.
+    """
+    if not any(_RUN_REFERENCE.search(v) for v in _expected_values(old)):
+        return False
+    return _kept(_as_reference(old), [_as_reference(a) for a in now])
+
+
 def expected_kept(old: dict, new: dict, given: set = frozenset()) -> bool:
     """
     Attendus conservés : chaque assertion (Then) d'avant est gardée telle quelle (colonnes ou lignes ajoutées
@@ -186,7 +212,7 @@ def expected_kept(old: dict, new: dict, given: set = frozenset()) -> bool:
     was, now = _assertions(old), _assertions(new)
     values_now = set().union(*(_expected_values(a) for a in now))
     return all(_kept(a, now) or (_expected_values(a) and _expected_values(a) <= values_now)
-               or _run_code_kept(a, now, given) for a in was)
+               or _run_code_kept(a, now, given) or _run_reference_kept(a, now) for a in was)
 
 
 def snapshot(worktree: str, files: list) -> dict:
@@ -201,6 +227,11 @@ def forbidden_changes(before: str, after: str, rel: str, allowed_removals=()) ->
     Then retiré, assertions en moins, tag @ignore / à revoir ajouté, valeur attendue changée sans
     « # Réaligné sur le code : <fichier> » dans le bloc du scénario. Une erreur par violation.
     """
+    return [error for _, error in _violations(before, after, rel, allowed_removals)]
+
+
+def _violations(before: str, after: str, rel: str, allowed_removals=()) -> list:
+    """[(titre normalisé, erreur)] de forbidden_changes ; titre None pour un scénario supprimé."""
     errors, old, new = [], scenario_blocks(before), scenario_blocks(after)
     forbidden_tags = set(FORBIDDEN_TAGS) | {a_revoir_tag()}
     background = background_steps(after)
@@ -211,36 +242,56 @@ def forbidden_changes(before: str, after: str, rel: str, allowed_removals=()) ->
             moved = background and scenario["steps"] and all(
                 st["texte"] in background for st in scenario["steps"]) and not _assertions(scenario)
             if key not in allowed_removals and not moved:
-                errors.append(f"{rel} / {scenario['titre']} : scénario supprimé par la correction — interdit, un "
-                              f"scénario se corrige (RÈGLE 3a)")
+                errors.append((None, f"{rel} / {scenario['titre']} : scénario supprimé par la correction — interdit, un "
+                              f"scénario se corrige (RÈGLE 3a)"))
             continue
         changed, block = new[key]
         added = (set(changed["tags"]) - set(scenario["tags"])) & forbidden_tags
         if added:
-            errors.append(f"{rel} / {scenario['titre']} : tag {', '.join(sorted(added))} ajouté — interdit")
+            errors.append((key, f"{rel} / {scenario['titre']} : tag {', '.join(sorted(added))} ajouté — interdit"))
         was, now = _assertions(scenario), _assertions(changed)
         if len(now) < len(was):
-            errors.append(f"{rel} / {scenario['titre']} : {len(was) - len(now)} assertion(s) (Then) retirée(s) — "
-                          f"interdit, une assertion ne s'affaiblit pas")
+            errors.append((key, f"{rel} / {scenario['titre']} : {len(was) - len(now)} assertion(s) (Then) retirée(s) — "
+                          f"interdit, une assertion ne s'affaiblit pas"))
         elif not expected_kept(scenario, changed, given) and not any(line.strip().startswith(REALIGNED) and line.strip() != REALIGNED
                                     for line in block):
-            errors.append(f"{rel} / {scenario['titre']} : valeur attendue modifiée sans justification par le code — "
-                          f"ajoute « {REALIGNED} <fichier du code> » au-dessus du scénario, ou rétablis l'attendu")
+            errors.append((key, f"{rel} / {scenario['titre']} : valeur attendue modifiée sans justification par le code — "
+                          f"ajoute « {REALIGNED} <fichier du code> » au-dessus du scénario, ou rétablis l'attendu"))
     return errors
+
+
+def restore_scenarios(before: str, after: str, keys: set) -> str:
+    """`after` où les scénarios `keys` (titres normalisés) reprennent leur bloc de `before` ; le reste est gardé."""
+    old, old_lines, lines = _block_ranges(before), before.splitlines(), after.splitlines()
+    targets = sorted(((k, v) for k, v in _block_ranges(after).items() if k in keys and k in old),
+                     key=lambda item: -item[1][1])
+    for key, (_, start, end) in targets:
+        _, o_start, o_end = old[key]
+        lines[start:end] = old_lines[o_start:o_end]
+    return "\n".join(lines) + ("\n" if after.endswith("\n") else "")
 
 
 def check_corrections(worktree: str, before: dict, allowed_removals=()) -> list:
     """
-    Contrôle des features après une correction ; une feature en infraction est remise à son état d'avant la
-    correction (`before`). Renvoie les erreurs, à renvoyer en correction.
+    Contrôle des features après une correction. Seuls les scénarios en infraction reprennent leur état d'avant la
+    correction (`before`) : la correction des autres scénarios du fichier est gardée. Un scénario supprimé, ou un
+    rétablissement qui ne suffit pas, remet tout le fichier. Renvoie les erreurs, à renvoyer en correction.
     """
     errors = []
     for rel, text in before.items():
         path = os.path.join(worktree, *rel.split("/"))
-        found = forbidden_changes(text, _read_text_file(path), rel, allowed_removals)
-        if found:
+        after = _read_text_file(path)
+        found = _violations(text, after, rel, allowed_removals)
+        if not found:
+            continue
+        keys = {key for key, _ in found}
+        restored = None if None in keys else restore_scenarios(text, after, keys)
+        if restored is not None and not _violations(text, restored, rel, allowed_removals):
+            _write_text(path, restored)
+            errors += [f"{e} (correction annulée pour ce scénario, gardée pour les autres)" for _, e in found]
+        else:
             _write_text(path, text)
-            errors += [f"{e} (correction annulée pour ce fichier)" for e in found]
+            errors += [f"{e} (correction annulée pour ce fichier)" for _, e in found]
     return errors
 
 
