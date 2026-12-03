@@ -477,3 +477,18 @@ def test_mutation_retried_without_criteria_then(monkeypatch, tmp_path):
     result = cv.verify_lot("jenkins", str(tmp_path), "HEAD", None, [rel], scenarios, kinds, "lot6")
     assert labels == ["lot6-client", "lot6-mutation"]
     assert result["scenarios"]["@agent_canson_6_2"]["statut"] == "non_verifie"
+
+
+def test_business_rule_refusal_is_a_test_failure_not_environment():
+    """« a HU is required on destination location » : refus métier sur les données du test, pas un champ exigé par
+    l'environnement (Canson, EPO-2407, build 607 : lot arrêté sans aucune tentative de correction)."""
+    message = ("java.lang.AssertionError: The validation of operational order 283117,1 is not allowed "
+               "(a HU is required on destination location)")
+    assert cv.failure_kind(message)[0] == "technique"
+    assert "règle de gestion" in cv.failure_hint(message)
+    moved = ("The movement of handling unit 931489592190625113 is not allowed (itself or one of these children is "
+             "already in movement)")
+    assert cv.failure_kind(moved)[0] == "technique"
+    # Inchangés : champ exigé par le serveur (environnement), défaut eq(null) du code client (pas une règle de gestion)
+    assert cv.failure_kind("400 - field 'carrier' is required")[0] == "environnement"
+    assert "règle de gestion" not in cv.failure_hint("500 - eq(null) is not allowed. Use isNull() instead")
