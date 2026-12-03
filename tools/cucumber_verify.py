@@ -1054,6 +1054,16 @@ KNOWN_FAILURES = (
     (re.compile(r"(?:websocket|ws)\b.{0,80}\bform\b|\bform\b.{0,80}(?:websocket|ws)\b|canal\s*«?\s*form", re.I),
      "technique", "écran attendu différent de l'écran reçu (délai sur le canal « form ») : ajoute un diagnostic "
      "temporaire d'écran avant le step (titre, éléments, erreur, dernier bouton soumis), exécuté au run suivant"),
+    # Refus d'une règle de gestion sur une opération du test (validation d'un ordre logistique, mouvement…) : la mise
+    # en place ne remplit pas une condition métier, échec du test à corriger. Sans ce motif, « a HU is required on
+    # destination location » était pris pour un champ exigé (environnement) : aucune correction, désactivation
+    # demandée, lot arrêté (Canson, EPO-2407, build 607)
+    (re.compile(r"\b(?:validation|movement|creation|modification|deletion|cancell?ation|operation)\b[^\n]{0,160}?"
+                r"\bis not allowed\b|\bn'est pas autoris[ée]+e?\b", re.I),
+     "technique", "refus d'une règle de gestion du serveur sur une opération du test (la raison est entre parenthèses, "
+     "ex. « a HU is required on destination location ») : la mise en place ne remplit pas cette condition. Corrige les "
+     "données du test (emplacement, UM, statut, paramétrage lu dans la copie) pour la remplir, ou prends le chemin "
+     "d'un test Standard qui fait la même opération ; cause « test », ni retrait ni désactivation"),
 )
 
 
