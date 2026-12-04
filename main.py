@@ -6314,11 +6314,32 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
         if unknown:
             print(f"⚠️ Spécifiques inconnus ignorés : {', '.join(unknown)}")
         wanted = [i for i in wanted if i in specifics]
+        # Relance en complément d'une génération pas encore livrée : les lots terminés depuis la dernière promotion
+        # ne sont pas refaits, ceux en attente sont repris tels quels (pas de lot en double)
+        for cancelled, origin, ids in cucumber_tools.restore_unstarted_duplicates(state):
+            print(f"[CUCUMBER] Lot {cancelled} annulé : {', '.join(ids)} déjà traité(s) au lot {origin} (terminé, pas "
+                  f"encore livré).")
+        queued = {i: lot["numero"] for lot in cucumber_tools.pending_lots(state) for i in lot["ids"]}
+        done = {i: n for i, n in cucumber_tools.recently_done(state).items() if i not in queued}
+        if args.specifics:
+            for i in [i for i in wanted if i in done]:
+                print(f"[CUCUMBER] {i} — {specifics[i]['libelle']} : déjà traité au lot {done[i]} (terminé, pas encore "
+                      f"livré), non refait — « Reprendre » sur ce lot pour le relancer.")
+            for i in [i for i in wanted if i in queued and i not in done]:
+                print(f"[CUCUMBER] {i} — {specifics[i]['libelle']} : déjà en attente au lot {queued[i]}, repris tel "
+                      f"quel.")
+            wanted = [i for i in wanted if i not in done and i not in queued]
         if not wanted:
-            print("[CUCUMBER] Aucun spécifique à compléter.")
-            return 0
+            if cucumber_tools.pending_lots(state):
+                print(f"[CUCUMBER] Complément : aucun nouveau lot ; {len(cucumber_tools.pending_lots(state))} lot(s) "
+                      f"non terminé(s) repris.")
+            else:
+                cucumber_tools.save_state(client, state)
+                print("[CUCUMBER] Aucun spécifique à compléter.")
+                return 0
         previous = cucumber_tools.latest_results(state)
-        print(f"[CUCUMBER] Complément : {len(wanted)} spécifique(s) à reprendre :")
+        if wanted:
+            print(f"[CUCUMBER] Complément : {len(wanted)} spécifique(s) à reprendre :")
         for i in wanted:
             reason = " ".join(((previous.get(i) or {}).get("raison") or "").split())
             print(f"  - {i} — {specifics[i]['libelle']}" + (f" : {reason[:160]}" if reason else ""))
@@ -6329,14 +6350,17 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             cucumber_results.record_lot(state, sorted_lot)
             print(f"[CUCUMBER] Tri sans appel Claude (lot {sorted_lot['numero']}) : " + " ; ".join(
                 f"{r['id']} — {r['raison']}" for r in sorted_out))
-        if not wanted:
+        if not wanted and not cucumber_tools.pending_lots(state):
             cucumber_tools.save_state(client, state)
             print("[CUCUMBER] Aucun spécifique à confier à un lot Claude.")
             return 0
-        new_lots = cucumber_tools.add_completion_lots(state, wanted, _env_int("CUCUMBER_BATCH_SIZE", 3), specifics)
-        others = len(cucumber_tools.pending_lots(state)) - len(new_lots)
-        print(f"[CUCUMBER] Complément : lot(s) {new_lots[0]['numero']} à {new_lots[-1]['numero']} ajouté(s), lots "
-              f"précédents et commits conservés" + (f" ; {others} lot(s) non terminé(s) repris aussi." if others else "."))
+        if wanted:
+            new_lots = cucumber_tools.add_completion_lots(state, wanted, _env_int("CUCUMBER_BATCH_SIZE", 3),
+                                                          specifics)
+            others = len(cucumber_tools.pending_lots(state)) - len(new_lots)
+            print(f"[CUCUMBER] Complément : lot(s) {new_lots[0]['numero']} à {new_lots[-1]['numero']} ajouté(s), "
+                  f"lots précédents et commits conservés"
+                  + (f" ; {others} lot(s) non terminé(s) repris aussi." if others else "."))
     elif resume_state:
         state = resume_state
         dropped = cucumber_tools.drop_excluded(state, specifics)
