@@ -20,7 +20,7 @@ from tools import (cucumber_cost,
     cucumber_spec_memory,
     cucumber_prevention)
 from agent_socle import env_tools, secret_tools
-from tools import cucumber_env_diagnosis, cucumber_copied_config, cucumber_anticipation, cucumber_anticipation_code, cucumber_business_rules, cucumber_cleanup
+from tools import cucumber_env_diagnosis, cucumber_copied_config, cucumber_anticipation, cucumber_anticipation_code, cucumber_business_rules, cucumber_cleanup, cucumber_spare
 from tools import (client_version,
     cucumber_a_revoir,
     cucumber_correctifs,
@@ -101,7 +101,6 @@ from agent_socle.cli import (_read_text,
     claude_env,
     usage_limit_hit,
     usage_limit_reset,
-    run_claude,
     report_token_usage,
     share_knowledge,
     ODATIO_DOCS_CLI,
@@ -446,6 +445,18 @@ def build_postmerge_diff(repo_dir: str, merge_commit: str, base_commit: str, lab
     with open(diff_path, "w", encoding="utf-8") as f:
         f.write(git_diff())
     return {"diff_path": diff_path, "stat": git_diff("--stat").strip(), "base": base_commit, "merge": merge_commit}
+
+
+# Quota de session Claude atteint pendant cette exécution : la suite (corrections, livraison) ne peut plus aboutir
+QUOTA = {"atteint": False}
+
+
+def run_claude(*args, **kwargs):
+    """agent_socle.cli.run_claude, en notant le quota de session atteint (QUOTA) pour toute l'exécution."""
+    result = cli.run_claude(*args, **kwargs)
+    if result[3]:
+        QUOTA["atteint"] = True
+    return result
 
 
 def main():
@@ -4153,6 +4164,11 @@ def autonomous_delivery(client: str, state: dict, worktree: str, profile: dict, 
                 runs.append(run)
                 if run.get("erreur") or run.get("non_analyse"):
                     break
+                refused = cucumber_delivery.refused_by_run(reference, run, allow_equal)
+                if refused and len(runs) < needed:
+                    print(f"[LIVRAISON] ⏭ Run complet {len(runs) + 1}/{needed} non lancé : {refused}, la promotion "
+                          f"est déjà impossible.")
+                    break
             result["runs"] = [{"type": "init", "import": init.get("numero"), "build": init.get("build", ""),
                                "echecs": len(cucumber_delivery.failing(init)), "erreur": init.get("erreur", "")}
                               ] if init is not None else []
@@ -6911,12 +6927,19 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             exit_code = 1
     else:
         print("\n[CUCUMBER] Aucun test écrit : pas de patch.")
-    if exit_code == 0 and os.path.exists(patch_file):
+    if QUOTA["atteint"] and os.path.exists(patch_file):
+        # Lot inachevé faute de quota : les runs complets ne pourraient que constater ses échecs (restauration et
+        # run de livraison pour rien) ; « Reprendre » finit le lot puis livre
+        print("[LIVRAISON] ⏸ Livraison non lancée : quota Claude atteint pendant la génération, le lot n'est pas "
+              "fini — « Reprendre » après la réinitialisation du quota finira le lot puis livrera.")
+        exit_code = 1
+    elif exit_code == 0 and os.path.exists(patch_file):
         # Livraison autonome (profil) : push de la branche de travail, run complet, promotion si non-régression
         autonomous_delivery(client, state, worktree, profile, guarded, args.cucumber_repo, args.cucumber_base_branch,
                             local_client_repo, project)
     coverage_file = cucumber_tools.write_coverage_summary(client, inventory, state)
     print(f"[CUCUMBER] Récapitulatif : {coverage_file}")
+    cucumber_spare.wait_all(print)
     # Connaissances partagées : un document de couverture par génération (pas par lot) et l'A_REVOIR.md livré
     cucumber_knowledge = {"client": client, "tags": ["cucumber"], "sources": shared["documents"],
                           "depots": knowledge_tools.repo_commits(worktree, local_cucumber_std_repo)}
