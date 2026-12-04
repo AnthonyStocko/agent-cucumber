@@ -150,6 +150,7 @@ def _isolated_knowledge(tmp_path, monkeypatch):
     monkeypatch.setenv("ESTIMATION_SETTINGS_FILE", str(tmp_path / "estimation_projets.json"))
     monkeypatch.setenv("CUCUMBER_SOURCE_VERSION_CHECK", "0")
     monkeypatch.setenv("CUCUMBER_STUDIO_FROM_DB", "0")
+    monkeypatch.setenv("CUCUMBER_SPARE_SCHEMA", "")
     from tools import cucumber_cost
     monkeypatch.setattr(cucumber_cost, "SESSIONS_FILE", str(tmp_path / "sessions_cout.json"))
     monkeypatch.setattr(knowledge_tools, "OUTBOX_DIR", str(tmp_path / "knowledge_outbox"))
@@ -160,7 +161,8 @@ def _isolated_knowledge(tmp_path, monkeypatch):
         kept = {name: os.environ.get(name) for name in ("AGENT_KNOWLEDGE_DIR", "GROUNDCOVER_MCP_ENABLED",
                                                          "CUCUMBER_JOB_VALUES_CHECK", "AGENT_RUN_LOGS_DIR",
                                                          "AGENT_JOURNAL_PATH", "CUCUMBER_TEST_SELECTION", "CUCUMBER_ANTICIPATION", "CUCUMBER_BUSINESS_RULES", "ESTIMATION_ENABLED", "ESTIMATION_SETTINGS_FILE", "CUCUMBER_CLEANUP", "CUCUMBER_CLEANUP_PROOF",
-                                                         "CUCUMBER_SOURCE_VERSION_CHECK", "CUCUMBER_STUDIO_FROM_DB")}
+                                                         "CUCUMBER_SOURCE_VERSION_CHECK", "CUCUMBER_STUDIO_FROM_DB",
+                                                         "CUCUMBER_SPARE_SCHEMA")}
         try:
             return original(*args, **kwargs)
         finally:

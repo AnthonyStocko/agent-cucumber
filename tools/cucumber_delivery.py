@@ -299,6 +299,24 @@ def failing(analysis: dict) -> set:
     return {i for i, r in ((analysis or {}).get("resultats") or {}).items() if r.get("statut") != "passe"}
 
 
+def refused_by_run(reference: dict, run: dict, allow_equal: bool = False) -> str:
+    """
+    Motif pour lequel ce run complet suffit à refuser la promotion, quel que soit le run suivant ('' sinon) : init en
+    échec, nouvel échec face au run de référence, ou échec alors que la suite de référence est verte (deux runs verts
+    consécutifs exigés). Le run suivant ne servirait qu'à le constater.
+    """
+    if run.get("init_en_echec"):
+        return "init en échec"
+    before = failing(reference)
+    new = failing(run) - before
+    if new:
+        return f"{len(new)} nouvel(s) échec(s)"
+    green_suite = bool(reference) and not before and not (reference or {}).get("init_en_echec")
+    if (green_suite or not reference) and not allow_equal and failing(run):
+        return f"{len(failing(run))} échec(s) alors que deux runs verts sont exigés"
+    return ""
+
+
 def promotion_verdict(reference: dict, runs: list, allow_equal: bool = False) -> dict:
     """
     Promotion de la branche de travail : {ok, motif}. Chaque run complet sur la branche de travail : init verte,

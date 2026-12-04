@@ -595,14 +595,21 @@ class RunGuard:
             self.log(f"[CONFIG COPIÉE] Run SANS restauration de la copie de référence (preuve du nettoyage : données "
                      f"laissées par le run précédent dans {self.schema}).")
             return ""
-        restore = self._restore or _restore_reference
-        entry = restore(self.client, self.ref["dump"], self.schema, lambda m: self.log(f"[CONFIG COPIÉE] {m}"))
+        from tools import cucumber_spare
+        log = lambda m: self.log(f"[CONFIG COPIÉE] {m}")  # noqa: E731
+        spare = "" if self._restore else cucumber_spare.spare_schema(self.schema)
+        if spare:
+            # Réserve restaurée en arrière-plan : échange des noms au lieu d'une restauration complète
+            entry = cucumber_spare.prepared_restore(self.client, self.ref["dump"], self.schema, spare, log)
+        else:
+            entry = (self._restore or _restore_reference)(self.client, self.ref["dump"], self.schema, log)
         if not entry.get("ok"):
             return f"restauration de la copie de référence dans {self.schema} impossible : {entry.get('message', '')}"
         self.info.update(restauration=True, restauration_date=entry.get("date", ""),
-                         restauration_duree_s=entry.get("duree_s"))
-        self.log(f"[CONFIG COPIÉE] Copie de référence du {self.ref.get('date', '?')[:16]} restaurée dans "
-                 f"{self.schema} ({entry.get('duree_s', '?')} s).")
+                         restauration_duree_s=entry.get("duree_s"), permutation=entry.get("permutation", ""))
+        self.log(f"[CONFIG COPIÉE] Copie de référence du {self.ref.get('date', '?')[:16]} "
+                 + (f"prise dans la réserve {entry['permutation']}" if entry.get("permutation") else "restaurée")
+                 + f" dans {self.schema} ({entry.get('duree_s', '?')} s).")
         if self.on_ready:
             try:
                 self.on_ready()
