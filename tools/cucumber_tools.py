@@ -3473,6 +3473,63 @@ def completable_specifics(state: dict) -> list:
             and COMPLETABLE_REASON.search(r.get("raison") or "") and i not in completed | queued]
 
 
+def last_promotion(state: dict) -> str:
+    """Date de la dernière livraison promue (branche de travail fusionnée dans la branche cible), '' sinon."""
+    return max((d.get("date") or "" for d in state.get("livraisons") or [] if d.get("promu")), default="")
+
+
+def _unstarted(lot: dict) -> bool:
+    return lot.get("statut") == "a_faire" and not lot.get("fichiers") and not lot.get("commit") and not lot.get("fin")
+
+
+def recently_done(state: dict) -> dict:
+    """
+    {spécifique: lot} des spécifiques traités par un lot TERMINÉ après la dernière promotion : leur test est écrit et
+    vérifié dans l'espace de travail, seulement pas encore livré. Un complément ne les refait pas.
+    """
+    since = last_promotion(state)
+    done = {}
+    for lot in state.get("lots", []):
+        if lot.get("statut") != "termine" or not lot.get("fin") or lot["fin"] <= since                 or not (lot.get("fichiers") or lot.get("resultats") or lot.get("historique")):
+            continue
+        for spec_id in list(lot.get("ids") or []) + [h["id"] for h in lot.get("historique") or [] if h.get("id")]:
+            done[spec_id] = lot["numero"]
+    return done
+
+
+def restore_unstarted_duplicates(state: dict) -> list:
+    """
+    Lots de complément jamais commencés qui ont repris des spécifiques d'un lot terminé après la dernière promotion
+    (relance en complément au lieu de « Reprendre ») : les spécifiques et leurs résultats retournent à ce lot, le
+    lot vidé passe « exclu ». Renvoie [(lot annulé, lot rétabli, [ids])].
+    """
+    since = last_promotion(state)
+    by_number = {lot["numero"]: lot for lot in state.get("lots", [])}
+    restored = []
+    for lot in state.get("lots", []):
+        if not lot.get("complement") or not _unstarted(lot):
+            continue
+        for origin in by_number.values():
+            if origin.get("statut") != "termine" or not origin.get("fin") or origin["fin"] <= since \
+                    or not origin.get("fichiers"):
+                continue
+            back = [h for h in origin.get("historique") or [] if h.get("repris_par_lot") == lot["numero"]
+                    and h.get("id") in lot["ids"]]
+            if not back:
+                continue
+            ids = [h["id"] for h in back]
+            origin["historique"] = [h for h in origin["historique"] if h not in back]
+            origin["ids"] = list(origin.get("ids") or []) + ids
+            origin["resultats"] = list(origin.get("resultats") or []) + [
+                {k: v for k, v in h.items() if k != "repris_par_lot"} for h in back]
+            lot["ids"] = [i for i in lot["ids"] if i not in ids]
+            restored.append((lot["numero"], origin["numero"], ids))
+        if not lot["ids"]:
+            lot["statut"] = "exclu"
+            lot["annule"] = "doublon d'un lot terminé non encore livré"
+    return restored
+
+
 def add_completion_lots(state: dict, spec_ids: list, batch_size: int, specifics: dict = None) -> list:
     """
     Complément d'une génération : nouveaux lots numérotés à la suite pour `spec_ids`, retirés de leurs anciens lots

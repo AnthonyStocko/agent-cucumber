@@ -158,3 +158,43 @@ def test_requalify_indirect():
     state["lots"].append({"numero": 2, "ids": ["inconnu"], "resultats": [{"id": "inconnu", "statut": "couvert"}]})
     assert ct.requalify_indirect(state, inventory) == []
     assert ct.latest_results(state)["orphelin"]["statut"] == "couvert_indirectement"
+
+
+def _state_of_this_morning():
+    """Lot 19 terminé après la dernière promotion, repris en double par le lot 25 jamais commencé (relance en
+    complément) ; lot 18 repris par le lot 24 déjà commencé ; lot 12 d'avant la promotion."""
+    done = lambda n, ids, fin: {"numero": n, "statut": "termine", "complement": True, "fin": fin, "commit": True,
+                                "fichiers": ["a.feature"], "ids": [],
+                                "historique": [{"id": i, "statut": "couvert", "repris_par_lot": n + 6} for i in ids]}
+    return {"livraisons": [{"date": "2026-12-03T21:15:25", "promu": True}, {"date": "2026-12-03T22:29", "promu": False}],
+            "lots": [{"numero": 12, "statut": "termine", "fin": "2026-12-02T10:00:00", "fichiers": ["b.feature"],
+                      "ids": ["sp-old"], "resultats": [{"id": "sp-old", "statut": "couvert"}]},
+                     done(18, ["sp-a", "sp-b"], "2026-12-04T08:22:31"),
+                     done(19, ["sp-c", "sp-d"], "2026-12-04T09:07:33"),
+                     {"numero": 24, "statut": "erreur_compilation", "complement": True, "fin": "2026-12-04T09:20",
+                      "commit": True, "fichiers": ["a.feature"], "ids": ["sp-a", "sp-b"]},
+                     {"numero": 25, "statut": "a_faire", "complement": True, "ids": ["sp-c", "sp-d"]},
+                     {"numero": 26, "statut": "a_faire", "complement": True, "ids": ["sp-e"]}]}
+
+
+def test_an_unstarted_duplicate_lot_gives_its_specifics_back_to_the_finished_lot():
+    state = _state_of_this_morning()
+    assert ct.restore_unstarted_duplicates(state) == [(25, 19, ["sp-c", "sp-d"])]
+    lots = {lot["numero"]: lot for lot in state["lots"]}
+    assert lots[25]["statut"] == "exclu" and lots[25]["ids"] == []
+    assert lots[19]["ids"] == ["sp-c", "sp-d"] and lots[19]["historique"] == []
+    assert [r["id"] for r in lots[19]["resultats"]] == ["sp-c", "sp-d"]
+    assert "repris_par_lot" not in lots[19]["resultats"][0]
+    # Lot 24 déjà commencé : gardé, il sera repris
+    assert lots[24]["ids"] == ["sp-a", "sp-b"]
+    assert [lot["numero"] for lot in ct.pending_lots(state)] == [24, 26]
+
+
+def test_specifics_finished_since_the_last_promotion_are_recently_done():
+    state = _state_of_this_morning()
+    ct.restore_unstarted_duplicates(state)
+    done = ct.recently_done(state)
+    assert done["sp-c"] == 19 and done["sp-a"] == 18
+    # Lot d'avant la dernière promotion (livré) : un complément peut le refaire (couverture partielle)
+    assert "sp-old" not in done
+    assert ct.last_promotion(state) == "2026-12-03T21:15:25"
