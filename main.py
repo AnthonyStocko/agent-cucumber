@@ -1050,6 +1050,9 @@ def _run_cucumber_claude_once(prompt: str, model: str, allowed_tools: list, max_
         if os.path.exists(journal):
             os.remove(journal)
         os.environ["AGENT_DB_LOG"] = journal
+    if cucumber_cost.run_over_budget():
+        QUOTA["atteint"] = True
+        return 1, "", {}, True
     started = time.time() - 1
     # Session reprise : Claude Code renvoie le coût cumulé de la session et lui applique --max-budget-usd
     base = cucumber_cost.session_base(resume) if resume else 0.0
@@ -1059,7 +1062,9 @@ def _run_cucumber_claude_once(prompt: str, model: str, allowed_tools: list, max_
             prompt, model, [cucumber_tools.STD_CACHE_DIR], allowed_tools, extra_args=extra, cwd=run_dir,
             effort=effort, lean=lean_session(),
             budget_usd=cucumber_cost.resumed_call_budget(budget, base) if resume else budget, **mcp_kwargs(mcp_step))
-        return returncode, output, cucumber_cost.call_cost(usage, base), limit_hit
+        usage = cucumber_cost.call_cost(usage, base)
+        cucumber_cost.add_run_cost(usage)
+        return returncode, output, usage, limit_hit
     finally:
         # Fichiers de test écrits hors du dépôt <client>-cucumber (dossier parasite) : rapatriés dans le worktree
         for source, target in cucumber_stray.relocate(run_dir, os.path.join(run_dir, "worktree"), started):
@@ -1309,12 +1314,15 @@ def cucumber_followup(lot: dict, prompt: str, model: str, effort: str, tools: li
         print("[CUCUMBER] Session du lot sans cumul de coût connu : appel neuf au lieu de la reprise.")
         lot.pop("session", None)
         session = ""
-    if session and (fresh or not cucumber_cost.session_warm(session)):
+    too_big = bool(session) and cucumber_cost.context_too_big(lot)
+    if session and (fresh or too_big or not cucumber_cost.session_warm(session)):
         # Historique de la session sorti du cache de prompt (run Jenkins de plus de 5 minutes) : sa reprise le
         # réécrirait en cache à chaque tour → appel neuf, avec le prompt système, le modèle et l'effort du lot.
         # Session neuve demandée (fresh) : même chemin, le contexte relu à chaque tour reste celui du prompt.
         print("[CUCUMBER] Session neuve avec le dossier de passation (au lieu de la reprise de la session du lot)."
-              if fresh else f"[CUCUMBER] Session du lot hors du cache de prompt (dernier appel il y a plus de "
+              if fresh else f"[CUCUMBER] Contexte de la session du lot trop gros ({lot.get('contexte_session', 0) // 1000}k"
+              f" tokens par tour ≥ {cucumber_cost.max_resume_context() // 1000}k, CUCUMBER_RESUME_MAX_CONTEXT) : appel "
+              f"neuf au lieu de la reprise." if too_big else f"[CUCUMBER] Session du lot hors du cache de prompt (dernier appel il y a plus de "
               f"{cucumber_cost.resume_max_age()} s) : appel neuf au lieu de la reprise.")
         system_file = lot.get("systeme", "")
         system_file = system_file if system_file and os.path.exists(system_file) else ""
@@ -1325,6 +1333,7 @@ def cucumber_followup(lot: dict, prompt: str, model: str, effort: str, tools: li
                                                                    **mcp_kwargs(mcp_step))
         if usage and usage.get("session_id"):
             lot["session"] = usage["session_id"]
+        cucumber_cost.record_context(lot, usage)
         return returncode, output, usage, limit_hit, lot_model, lot_effort
     if session:
         lot_model, lot_effort = lot.get("modele") or model, lot.get("effort", effort)
@@ -1336,6 +1345,7 @@ def cucumber_followup(lot: dict, prompt: str, model: str, effort: str, tools: li
         if returncode == 0 or limit_hit or budget_hit(usage):
             if usage and usage.get("session_id"):
                 lot["session"] = usage["session_id"]
+            cucumber_cost.record_context(lot, usage)
             return returncode, output, usage, limit_hit, lot_model, lot_effort
         print("[CUCUMBER] Reprise de la session du lot impossible : appel neuf.")
         lot.pop("session", None)
@@ -2428,7 +2438,9 @@ def verify_cucumber_lot(client: str, label: str, worktree: str, base: str, cucum
             print(f"[LOT {label}] Mêmes erreurs après deux corrections {plan[attempt][0]} : passage au modèle du lot.")
         seen.append(errors)
         tried.setdefault(errors, []).append((fix_model, effort))
-        resumed = bool(lot and lot.get("session") and resume_lot_session())
+        # Session du lot reprise seulement par le modèle du lot (elle impose son modèle) : les corrections du modèle
+        # de correction (Sonnet) partent d'un appel neuf, avec les erreurs et les fichiers du lot dans le prompt
+        resumed = bool(lot and lot.get("session") and resume_lot_session() and fix_model == model)
         print(f"[LOT {label}] Correction {attempt + 1}/{attempts} ({len(check['erreurs'])} erreur(s)) "
               + ("(reprise de la session du lot)..." if resumed else f"({fix_model}, effort {effort or 'défaut'})..."))
         prompt = render_prompt("cucumber_client_fix", **{"logs_block": "", "donnees_test": cucumber_test_data.prompt_block(), "regle_spec_code": cucumber_decisions.spec_code_rule(), "regle_donnees": cucumber_decisions.data_change_rule(), "competences": skills.prompt_block("cucumber-correction", " ".join(check["erreurs"])), **values}, lot_label=label, etape=check["etape"].upper(),
@@ -2974,8 +2986,11 @@ def learn_skill(client: str, domain: str, success: str, proof: str, worktree: st
                            preuve=proof, reussite=success[:6000], diff=diff[:12000] or "(non disponible)",
                            existantes=skills.index_text(domain))
     model = os.getenv("CLAUDE_MODEL_SKILLS", "").strip() or "sonnet"
+    if cucumber_cost.run_over_budget():
+        return ""
     returncode, output, usage, limit_hit = run_claude(prompt, model, [], ["Read"], extra_args=("--max-turns", "2"),
                                                       cwd=run_dir, lean=lean_session())
+    cucumber_cost.add_run_cost(usage)
     report_token_usage(work_key, "skill-extraction", model, usage, len(prompt), returncode, "")
     if limit_hit or returncode:
         return ""
@@ -6720,13 +6735,15 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             add_usage(lot, usage)
             # Session du lot, reprise par la revue et les corrections (CUCUMBER_RESUME_SESSION)
             lot.update(session=(usage or {}).get("session_id", ""), modele=model, effort=effort, systeme=system_file)
+            cucumber_cost.record_context(lot, usage)
             results = cucumber_tools.parse_lot_result(output)
             if returncode != 0 or limit_hit or results is None:
                 # Rien n'est commité : le worktree revient au dernier lot, la reprise repart d'un état propre
                 cucumber_tools.discard_lot(worktree)
                 lot.update(statut="echec", commit=lot.get("commit", False),
                            fin=datetime.now().isoformat(timespec="seconds"),
-                           erreur=("quota atteint" if limit_hit else "budget atteint" if budget_hit(usage)
+                           erreur=("plafond de l'exécution atteint" if limit_hit and cucumber_cost.RUN["plafond"]
+                                   else "quota atteint" if limit_hit else "budget atteint" if budget_hit(usage)
                                    else f"code {returncode}" if returncode != 0 else "JSON final absent ou invalide"))
                 cucumber_tools.save_state(client, state)
                 print(f"[LOT {label}] ❌ Échec ({lot['erreur']}) : fichiers du lot annulés, relancez avec « Reprendre ».")
@@ -6956,8 +6973,11 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
     if QUOTA["atteint"] and os.path.exists(patch_file):
         # Lot inachevé faute de quota : les runs complets ne pourraient que constater ses échecs (restauration et
         # run de livraison pour rien) ; « Reprendre » finit le lot puis livre
-        print("[LIVRAISON] ⏸ Livraison non lancée : quota Claude atteint pendant la génération, le lot n'est pas "
-              "fini — « Reprendre » après la réinitialisation du quota finira le lot puis livrera.")
+        print("[LIVRAISON] ⏸ Livraison non lancée : "
+              + (f"plafond de l'exécution ({cucumber_cost.run_budget():g} $) atteint pendant la génération, le lot "
+                 "n'est pas fini — « Reprendre » finira le lot puis livrera." if cucumber_cost.RUN["plafond"] else
+                 "quota Claude atteint pendant la génération, le lot n'est pas fini — « Reprendre » après la "
+                 "réinitialisation du quota finira le lot puis livrera."))
         exit_code = 1
     elif exit_code == 0 and os.path.exists(patch_file):
         # Livraison autonome (profil) : push de la branche de travail, run complet, promotion si non-régression

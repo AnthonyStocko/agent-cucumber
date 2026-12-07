@@ -192,6 +192,8 @@ def test_green_scenario_is_frozen(repo):
 
 def test_lot_budget_stops_the_lot_and_cost_is_cumulated_per_specific(client, monkeypatch, capsys):
     monkeypatch.delenv("CUCUMBER_LOT_BUDGET_USD", raising=False)
+    monkeypatch.delenv("CUCUMBER_RUN_BUDGET_USD", raising=False)
+    monkeypatch.setitem(cost.RUN, "cout", 0.0)
     assert cost.lot_budget() == 15.0
     lot = {"numero": 1, "ids": ["sp-a", "sp-b"], "tokens": {"cout_usd": 20.0}}
     cost.start_lot(lot)                                  # exécution précédente déjà comptée
@@ -209,7 +211,12 @@ def test_lot_budget_stops_the_lot_and_cost_is_cumulated_per_specific(client, mon
     cost.record_lot_run(client, lot, "g2")
     assert cost.spec_total(client, "sp-a") == 10.0 and cs.spec_cost(client, "sp-a,sp-b") == 20.0
     monkeypatch.setenv("CUCUMBER_LOT_BUDGET_USD", "0")
-    assert not cost.over_budget({"tokens": {"cout_usd": 999}}, "x") and cost.call_budget(lot, "") == ""
+    monkeypatch.setitem(cost.RUN, "cout", 5.0)
+    # Sans plafond de lot, l'appel reste borné par ce qui reste du plafond de l'exécution (20 $ par défaut)
+    monkeypatch.delenv("CUCUMBER_RUN_BUDGET_USD", raising=False)
+    assert not cost.over_budget({"tokens": {"cout_usd": 999}}, "x") and cost.call_budget(lot, "") == "15.00"
+    monkeypatch.setenv("CUCUMBER_RUN_BUDGET_USD", "0")
+    assert cost.call_budget(lot, "") == ""
 
 
 # --- Branchements externes de la copie --------------------------------------------------------------------------
