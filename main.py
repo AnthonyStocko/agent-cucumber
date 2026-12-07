@@ -2291,7 +2291,9 @@ def check_cucumber_lot(client: str, label: str, worktree: str, base: str, cucumb
     # dans la base de référence → erreur de lot, avant tout run
     errors += business_rules_errors(own_profile, worktree, files)
     # Leçons du client : contrôles déterministes (0 token)
-    errors += cucumber_lessons.check_files(worktree, files, cucumber_lessons.load(client))
+    # (sauf dans les scénarios vérifiés verts : figés par le contrôle suivant, une leçon ne peut pas les réécrire)
+    errors += cucumber_lessons.check_files(worktree, files, cucumber_lessons.load(client),
+                                           cucumber_a_revoir.green_ranges(worktree, cucumber_tools.load_state(client)))
     # Un test vérifié vert n'est jamais réécrit (empreinte figée à sa vérification)
     errors += cucumber_a_revoir.check_green(worktree, cucumber_tools.load_state(client))
     # Valeurs des arguments du job Jenkins (ADDITIONAL_ARGLINE : adresses des services de test, identifiants) :

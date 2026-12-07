@@ -662,6 +662,29 @@ def record_green(worktree: str, scenarios: dict) -> int:
     return count
 
 
+def green_ranges(worktree: str, state: dict) -> dict:
+    """
+    {fichier: [(première, dernière ligne)]} (numérotées depuis 1, tags et commentaires au-dessus compris) des
+    scénarios vérifiés verts : check_green les interdit de réécriture, les autres contrôles ne les visent donc pas.
+    """
+    titles = {}
+    for lot in (state or {}).get("lots") or []:
+        for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
+            if item.get("statut") == "pertinent" and item.get("empreinte_verte"):
+                rel, _, title = str(item.get("id", "")).partition("::")
+                if title:
+                    titles.setdefault(rel, set()).add(_title_key(title))
+    ranges = {}
+    for rel, keys in titles.items():
+        path = os.path.join(worktree, *rel.split("/"))
+        if not os.path.exists(path):
+            continue
+        for key, (_, start, end) in _block_ranges(_read_text_file(path)).items():
+            if key in keys:
+                ranges.setdefault(rel, []).append((start + 1, end))
+    return ranges
+
+
 def check_green(worktree: str, state: dict) -> list:
     """Erreurs : scénario vérifié vert (empreinte connue) modifié ou retiré depuis — interdit."""
     errors = []

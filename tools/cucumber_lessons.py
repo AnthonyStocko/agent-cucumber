@@ -54,6 +54,37 @@ def _flat(value, limit: int = 600) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+def valid_condition(condition) -> dict:
+    """
+    Condition « si » d'un contrôle de table : {colonne: valeur ou [valeurs]} ; le contrôle ne vise que les lignes où
+    chaque colonne citée porte l'une de ses valeurs (égalité exacte ; « valeur* » = préfixe). {} si absente ou invalide.
+    """
+    if not isinstance(condition, dict):
+        return {}
+    out = {}
+    for column, values in condition.items():
+        values = values if isinstance(values, list) else [values]
+        values = [_flat(v, 100) for v in values if _flat(v, 100)]
+        if _flat(column, 100) and values:
+            out[_flat(column, 100)] = values
+    return out
+
+
+def _row_matches(header: list, row: list, condition: dict) -> bool:
+    for column, values in condition.items():
+        if column not in header:
+            return False
+        index = header.index(column)
+        cell = row[index] if index < len(row) else ""
+        if not any(cell == v or (v.endswith("*") and cell.startswith(v[:-1])) for v in values):
+            return False
+    return True
+
+
+def _condition_text(condition: dict) -> str:
+    return " et ".join(f"{c} = {' ou '.join(v)}" for c, v in condition.items())
+
+
 def valid_control(control) -> dict:
     """Contrôle déterministe proposé, gardé s'il est d'un type connu avec tous ses champs (et un motif valide)."""
     if not isinstance(control, dict) or control.get("type") not in CONTROL_TYPES:
@@ -62,6 +93,9 @@ def valid_control(control) -> dict:
     out = {"type": control["type"], **{f: _flat(control.get(f), 300) for f in fields}}
     if not all(out[f] for f in fields):
         return {}
+    condition = valid_condition(control.get("si")) if control["type"] != "motif_java_interdit" else {}
+    if condition:
+        out["si"] = condition
     if control["type"] == "motif_java_interdit":
         try:
             re.compile(out["motif"])
@@ -170,8 +204,16 @@ def _feature_tables(text: str) -> list:
     return out
 
 
-def check_files(worktree: str, files: list, lessons: list) -> list:
-    """Contrôles déterministes des leçons sur les fichiers du lot : une erreur par leçon violée (0 token)."""
+def _frozen(line: int, ranges) -> bool:
+    return any(start <= line <= end for start, end in ranges or ())
+
+
+def check_files(worktree: str, files: list, lessons: list, frozen: dict = None) -> list:
+    """
+    Contrôles déterministes des leçons sur les fichiers du lot : une erreur par leçon violée (0 token).
+    `frozen` : {fichier: [(première, dernière ligne)]} des scénarios vérifiés verts, jamais réécrits
+    (cucumber_a_revoir.check_green) : une leçon ne s'y contrôle pas, sinon les deux contrôles se contrediraient.
+    """
     errors = []
     for rel in files:
         path = os.path.join(worktree, *rel.split("/"))
@@ -193,11 +235,25 @@ def check_files(worktree: str, files: list, lessons: list) -> list:
             if not rel.endswith(".feature"):
                 continue
             for step, header, rows, line in _feature_tables(text):
-                if step.strip() != control["step"]:
+                if step.strip() != control["step"] or _frozen(line, (frozen or {}).get(rel)):
                     continue
-                if control["type"] == "colonne_interdite" and control["colonne"] in header:
+                condition = control.get("si") or {}
+                if condition:
+                    rows = [r for r in rows if _row_matches(header, r, condition)]
+                    if not rows:
+                        continue
+                    when = f" (l. {line}, lignes où {_condition_text(condition)})"
+                    column = header.index(control["colonne"]) if control["colonne"] in header else -1
+                    filled = [r for r in rows if 0 <= column < len(r) and r[column]]
+                    if control["type"] == "colonne_interdite" and filled:
+                        errors.append(f"{head}{when}{rule}")
+                        continue
+                    if control["type"] == "colonne_requise" and len(filled) < len(rows):
+                        errors.append(f"{head}{when}{rule}")
+                        continue
+                if control["type"] == "colonne_interdite" and not condition and control["colonne"] in header:
                     errors.append(f"{head} (l. {line}){rule}")
-                elif control["type"] == "colonne_requise" and control["colonne"] not in header:
+                elif control["type"] == "colonne_requise" and not condition and control["colonne"] not in header:
                     errors.append(f"{head} (l. {line}){rule}")
                 elif control["type"] in ("valeur_prefixe", "valeur_prefixe_interdit") and control["colonne"] in header:
                     column, required = header.index(control["colonne"]), control["type"] == "valeur_prefixe"

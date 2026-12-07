@@ -893,7 +893,8 @@ def patch_paths(worktree: str, patch: str) -> set:
 def check_patch_files(worktree: str, base: str, patch: str, client_name: str = "") -> list:
     """
     Fichiers ajoutés ou modifiés depuis `base` (commits du worktree) absents du patch : une erreur par fichier. Une
-    feature identique à la base une fois les tags @agent_ retirés n'a rien à livrer.
+    feature identique à la base une fois les tags @agent_ retirés n'a rien à livrer (ceux déjà dans la base sont
+    gardés, comme à l'écriture du patch : write_patch).
     """
     from tools.cucumber_tools import strip_agent_tags
     expected = set(_git(worktree, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").stdout
@@ -902,7 +903,8 @@ def check_patch_files(worktree: str, base: str, patch: str, client_name: str = "
     errors = []
     for rel in sorted(missing):
         head, original = (_git(worktree, "show", f"{ref}:{rel}").stdout for ref in ("HEAD", base))
-        if rel.endswith(".feature") and client_name and strip_agent_tags(head, client_name) == original:
+        keep = set(re.findall(r"@agent_\w+", original))
+        if rel.endswith(".feature") and client_name and strip_agent_tags(head, client_name, keep) == original:
             continue
         errors.append(f"{rel} : modifié dans les commits du worktree mais absent du patch {os.path.basename(patch)}")
     return errors
