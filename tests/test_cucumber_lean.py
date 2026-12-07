@@ -423,3 +423,77 @@ def test_summary_accepts_correction_lot_scenarios_without_step_counts(tmp_path, 
     inventory = {"specifiques": [{"id": "sp-1", "libelle": "un", "fichiers": []}]}
     text = open(ct.write_coverage_summary("clientx", inventory, state), encoding="utf-8").read()
     assert "un" in text and "steps non définis : 0" in text
+
+
+# --- Consommation : plafond de l'exécution, corrections sans reprise, contexte des sessions reprises -------------
+
+def test_run_budget_caps_the_whole_execution(main_module, monkeypatch, tmp_path, capsys):
+    from tools import cucumber_cost as cost
+    monkeypatch.delenv("CUCUMBER_RUN_BUDGET_USD", raising=False)
+    monkeypatch.delenv("CUCUMBER_MAX_BUDGET_USD", raising=False)
+    monkeypatch.setitem(cost.RUN, "cout", 0.0)
+    monkeypatch.setitem(cost.RUN, "plafond", False)
+    monkeypatch.setitem(main_module.QUOTA, "atteint", False)
+    monkeypatch.setitem(main_module.CURRENT_LOT, "lot", None)
+    budgets = []
+
+    def claude(*a, **k):
+        budgets.append(k.get("budget_usd"))
+        return 0, "", {"cout_usd": 12.0, "session_id": ""}, False
+    monkeypatch.setattr(main_module, "run_claude", claude)
+    assert cost.run_budget() == 20.0
+
+    def call():
+        return main_module._run_cucumber_claude_once("P", "opus", [], "5", str(tmp_path), "medium")
+    assert call()[3] is False and call()[3] is False
+    assert budgets == ["20.00", "8.00"] and cost.RUN["cout"] == 24.0
+    # Plafond dépassé : plus aucun appel, arrêt comme un quota (lot arrêté proprement, pas de livraison)
+    assert call() == (1, "", {}, True) and len(budgets) == 2 and main_module.QUOTA["atteint"]
+    assert capsys.readouterr().out.count("Plafond de l'exécution atteint") == 1
+    call()
+    assert "Plafond de l'exécution" not in capsys.readouterr().out          # annoncé une seule fois
+    monkeypatch.setenv("CUCUMBER_RUN_BUDGET_USD", "0")
+    assert not cost.run_over_budget() and cost.call_budget(None, "") == ""
+
+
+def test_file_fixes_by_the_fix_model_do_not_resume_the_lot_session(main_module, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_MODEL_CUCUMBER_FIX", "sonnet")
+    monkeypatch.setenv("CUCUMBER_FIX_ATTEMPTS", "1")
+    monkeypatch.setenv("CUCUMBER_FIX_MAX_ATTEMPTS", "2")
+    monkeypatch.delenv("CUCUMBER_RESUME_SESSION", raising=False)
+    checks = iter([["e1"], ["e2"], []])
+    calls = []
+    monkeypatch.setattr(main_module, "check_cucumber_lot", lambda *a, **k: (lambda e: {
+        "ok": not e, "environnement": False, "etape": "fichiers", "erreurs": e})(next(checks)))
+    monkeypatch.setattr(main_module, "cucumber_followup", lambda lot, prompt, model, effort, *a, **k:
+                        calls.append((model, lot is not None)) or (0, "", {}, False, model, effort))
+    monkeypatch.setattr(main_module, "report_token_usage", lambda *a, **k: None)
+    monkeypatch.setattr(main_module.cucumber_a_revoir, "check_corrections", lambda *a: [])
+    monkeypatch.setattr(main_module.cucumber_a_revoir, "snapshot", lambda *a: {})
+    monkeypatch.setattr(main_module.cucumber_tools, "lot_files", lambda *a: [])
+    monkeypatch.setattr(main_module, "render_prompt", lambda *a, **k: "P")
+    lot = {"numero": 1, "session": "s-lot", "tokens": {}}
+    check = main_module.verify_cucumber_lot("c", "1", str(tmp_path), "b", "", ["a.feature"], "mvn", "", {}, "opus",
+                                            "K", str(tmp_path), lambda u: None, lot=lot)
+    # Sonnet en appel neuf (sans la session Opus du lot), puis le modèle du lot en reprenant sa session
+    assert check["ok"] and calls == [("sonnet", False), ("opus", True)]
+
+
+def test_lot_session_too_big_is_not_resumed(main_module, monkeypatch, tmp_path):
+    from tools import cucumber_cost as cost
+    monkeypatch.delenv("CUCUMBER_RESUME_MAX_CONTEXT", raising=False)
+    lot = {"session": "s-lot", "modele": "opus", "effort": "medium"}
+    cost.record_context(lot, {"tokens_entree": 2, "cache_ecrit": 29516, "cache_lu": 297160, "tours": 1})
+    assert lot["contexte_session"] == 326678 and cost.context_too_big(lot)
+    monkeypatch.setattr(cost, "session_base", lambda s: 0.0)
+    monkeypatch.setattr(cost, "session_warm", lambda s: True)
+    resumes = []
+    monkeypatch.setattr(main_module, "run_cucumber_claude", lambda *a, **k: resumes.append(k.get("resume", "")) or (
+        0, "", {"session_id": "s-neuve", "tokens_entree": 5, "cache_ecrit": 40000, "cache_lu": 60000, "tours": 2},
+        False))
+    main_module.cucumber_followup(lot, "P", "opus", "medium", [], "10", str(tmp_path))
+    assert resumes == [""] and lot["session"] == "s-neuve" and not cost.context_too_big(lot)
+    main_module.cucumber_followup(lot, "P", "opus", "medium", [], "10", str(tmp_path))
+    assert resumes == ["", "s-neuve"]                                  # contexte raisonnable : reprise
+    monkeypatch.setenv("CUCUMBER_RESUME_MAX_CONTEXT", "0")
+    assert not cost.context_too_big({"contexte_session": 10 ** 6})

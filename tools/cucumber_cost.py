@@ -1,6 +1,8 @@
 """
 Coût des lots Cucumber : plafond par lot et coût cumulé par spécifique (0 token).
 
+- Plafond de l'exécution : CUCUMBER_RUN_BUDGET_USD (20 $ par défaut, 0 = sans plafond) sur l'ensemble des appels
+  d'un processus main.py ; atteint, plus aucun appel (comme un quota atteint), arrêt propre, reprise possible.
 - Plafond : CUCUMBER_LOT_BUDGET_USD (15 $ par défaut, 0 = sans plafond) sur le coût d'UNE exécution d'un lot
   (génération, corrections, analyse du dernier run). Au-delà : plus aucun appel ni run pour ce lot, arrêt avec le
   bilan. Chaque appel reçoit au plus le budget restant du lot.
@@ -20,7 +22,47 @@ from datetime import datetime
 from agent_socle import chemins
 
 DEFAULT_LOT_BUDGET_USD = 15.0
+DEFAULT_RUN_BUDGET_USD = 20.0
 FILE_NAME = "couts.json"
+# Coût des appels Claude de ce processus (une exécution de main.py : génération, reprise, boucle…)
+RUN = {"cout": 0.0, "plafond": False}
+
+
+def run_budget() -> float:
+    """Plafond de coût d'une exécution complète (USD, CUCUMBER_RUN_BUDGET_USD, 20 $ par défaut) ; 0 = sans plafond."""
+    try:
+        return max(0.0, float(os.getenv("CUCUMBER_RUN_BUDGET_USD", "").strip().replace(",", ".")
+                              or DEFAULT_RUN_BUDGET_USD))
+    except ValueError:
+        return DEFAULT_RUN_BUDGET_USD
+
+
+def add_run_cost(usage: dict) -> None:
+    """Coût d'un appel (cout_usd après call_cost) ajouté à celui de l'exécution."""
+    try:
+        RUN["cout"] += max(0.0, float((usage or {}).get("cout_usd") or 0))
+    except (TypeError, ValueError):
+        pass
+
+
+def run_remaining() -> float:
+    budget = run_budget()
+    return float("inf") if not budget else max(0.0, budget - RUN["cout"])
+
+
+def run_over_budget(log=print) -> bool:
+    """
+    Plafond de l'exécution atteint : plus aucun appel Claude dans ce processus (traité comme un quota atteint :
+    lot en cours arrêté proprement, pas de livraison, « Reprendre » repart d'ici). Annoncé une fois.
+    """
+    budget = run_budget()
+    if not budget or RUN["cout"] < budget:
+        return False
+    if not RUN["plafond"]:
+        RUN["plafond"] = True
+        log(f"[CUCUMBER] 💰 Plafond de l'exécution atteint ({RUN['cout']:.2f} $ ≥ {budget:g} $, "
+            f"CUCUMBER_RUN_BUDGET_USD) : plus aucun appel Claude, arrêt propre ; « Reprendre » continuera.")
+    return True
 
 
 def lot_budget() -> float:
@@ -61,7 +103,7 @@ def over_budget(lot: dict, label: str = "") -> bool:
 
 def call_budget(lot: dict, per_call: str = "") -> str:
     """--max-budget-usd d'un appel : le plus petit du budget par appel (CUCUMBER_MAX_BUDGET_USD) et du restant."""
-    left = remaining(lot) if lot is not None else float("inf")
+    left = min(remaining(lot) if lot is not None else float("inf"), run_remaining())
     try:
         call = float(per_call) if str(per_call or "").strip() else float("inf")
     except ValueError:
@@ -189,3 +231,37 @@ def call_cost(usage: dict, base) -> dict:
     usage["cout_session"] = cumulative
     usage["cout_usd"] = round(max(0.0, cumulative - float(base)), 6)
     return usage
+
+
+DEFAULT_RESUME_MAX_CONTEXT = 150000
+
+
+def max_resume_context() -> int:
+    """Contexte par tour (tokens) au-delà duquel la session du lot n'est plus reprise (CUCUMBER_RESUME_MAX_CONTEXT ;
+    0 = sans limite) : chaque tour d'une session reprise relit tout son historique."""
+    try:
+        return max(0, int(os.getenv("CUCUMBER_RESUME_MAX_CONTEXT", "").strip() or DEFAULT_RESUME_MAX_CONTEXT))
+    except ValueError:
+        return DEFAULT_RESUME_MAX_CONTEXT
+
+
+def turn_context(usage: dict) -> int:
+    """Contexte par tour d'un appel, comme la ligne [TOKENS] (agent_socle.token_measure) ; 0 si inconnu."""
+    if not usage:
+        return 0
+    try:
+        from agent_socle import token_measure
+        return int(token_measure.context_per_turn(usage) or 0)
+    except Exception:  # noqa: BLE001 - mesure au mieux : sans elle, la reprise reste décidée par le cache
+        return 0
+
+
+def record_context(lot: dict, usage: dict) -> None:
+    """Contexte par tour du dernier appel de la session du lot (décide de sa prochaine reprise)."""
+    if lot is not None and turn_context(usage):
+        lot["contexte_session"] = turn_context(usage)
+
+
+def context_too_big(lot: dict) -> bool:
+    limit = max_resume_context()
+    return bool(limit and int((lot or {}).get("contexte_session") or 0) >= limit)
