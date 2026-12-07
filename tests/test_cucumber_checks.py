@@ -299,6 +299,23 @@ def test_patch_contains_every_committed_file_binaries_included(init_repo, tmp_pa
     assert len(errors) == 1 and "lot2.csv" in errors[0] and "absent du patch" in errors[0]
 
 
+def test_feature_only_retagged_by_the_agent_is_not_reported_missing(init_repo, tmp_path):
+    from tools import cucumber_tools as ct
+    rel = f"{RES}/features/clientx/Vert.feature"
+    write(os.path.join(init_repo, *rel.split("/")), "Feature: F\n  @agent_clientx_7 @agent_clientx_7_1\n  Scenario: S\n")
+    assert ct.commit_lot(init_repo, "clientx", 7)
+    base = git(init_repo, "rev-parse", "HEAD")
+    # Lot 27 : seuls ses tags de vérification sont ajoutés à un scénario déjà livré (tags du lot 7 dans la base)
+    write(os.path.join(init_repo, *rel.split("/")),
+          "Feature: F\n  @agent_clientx_7 @agent_clientx_7_1 @agent_clientx_27 @agent_clientx_27_5\n  Scenario: S\n")
+    write(os.path.join(init_repo, RES, "features", "clientx", "Nouveau.feature"), "Feature: N\n")
+    assert ct.commit_lot(init_repo, "clientx", 27)
+    patch = str(tmp_path / "lot27.patch")
+    assert ct.write_patch(init_repo, base, patch, "clientx")
+    assert rel not in cc.patch_paths(init_repo, patch)
+    assert cc.check_patch_files(init_repo, base, patch, "clientx") == []
+
+
 def test_runner_health_against_profile():
     conventions = {"features_root": f"{RES}/features/clientx/", "client_tag": "@CLIENTX",
                    "init": [f"{RES}/features/clientx/01-Contexte/Init.feature"]}

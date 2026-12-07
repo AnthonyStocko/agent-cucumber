@@ -90,6 +90,67 @@ def test_lesson_controls_run_on_the_lot_files(tmp_path):
     assert cl.check_files(str(tmp_path), [REL, JAVA], lessons) == []
 
 
+_PLANTS = "CARTO- Les implantations suivantes si absentes"
+_LESSONS_38_39 = [
+    {"numero": 38, "regle": "DYNAMIC_PICKING 50x65 en FULL_HANDLING_UNIT", "controle": {
+        "type": "colonne_requise", "step": _PLANTS, "colonne": "wmsEnumReplenishmentGoal",
+        "si": {"wmsEnumPlantMode": "DYNAMIC_PICKING", "wmsSectors": ["{50x65*"]}}},
+    {"numero": 39, "regle": "FULL_HANDLING_UNIT sans UL par défaut", "controle": {
+        "type": "colonne_interdite", "step": _PLANTS, "colonne": "defaultRefLogisticUnitCode",
+        "si": {"wmsEnumReplenishmentGoal": ["FULL_HANDLING_UNIT"]}}}]
+
+
+def _plants(*rows, header="refProductCode | wmsEnumPlantMode | wmsSectors | wmsEnumReplenishmentGoal | "
+                          "defaultRefLogisticUnitCode"):
+    return _plants_scenario("S", *rows, header=header, feature=True)
+
+
+def _plants_scenario(title, *rows, header, feature=False, tag=""):
+    table = f"      | {header} |\n" + "".join(f"      | {row} |\n" for row in rows)
+    return (("Feature: F\n" if feature else "") + (f"  {tag}\n" if tag else "")
+            + f"  Scenario: {title}\n    Given {_PLANTS}\n{table}")
+
+
+def test_conditional_control_only_targets_the_rows_of_its_rule(tmp_path):
+    lessons = _LESSONS_38_39
+    assert cl.valid_control(lessons[0]["controle"])["si"] == {"wmsEnumPlantMode": ["DYNAMIC_PICKING"],
+                                                              "wmsSectors": ["{50x65*"]}
+    assert "si" not in cl.valid_control({**lessons[1]["controle"], "si": {"col": []}})
+    # Implantation fixe avec UL par défaut, hors du champ des deux leçons : aucune erreur
+    write(str(tmp_path / REL), _plants("P1 | FIXED_PICKING | | | PK3"))
+    assert cl.check_files(str(tmp_path), [REL], lessons) == []
+    # Même table sans la colonne de l'objectif : la leçon 38 ne vise pas une implantation fixe
+    write(str(tmp_path / REL), _plants("P1 | FIXED_PICKING | PK3", header="refProductCode | wmsEnumPlantMode | "
+                                                                          "defaultRefLogisticUnitCode"))
+    assert cl.check_files(str(tmp_path), [REL], lessons) == []
+    # Dynamique 50x65 sans objectif, objectif UM complète avec UL par défaut : une erreur par leçon
+    write(str(tmp_path / REL), _plants("P1 | DYNAMIC_PICKING | {50x65 L5 L6} | | ",
+                                       "P2 | FIXED_PICKING | | FULL_HANDLING_UNIT | EA"))
+    errors = cl.check_files(str(tmp_path), [REL], lessons)
+    assert [e.split("leçon n° ")[1][:2] for e in errors] == ["38", "39"]
+    assert "lignes où wmsEnumPlantMode = DYNAMIC_PICKING et wmsSectors = {50x65*" in errors[0]
+    write(str(tmp_path / REL), _plants("P1 | DYNAMIC_PICKING | {50x65 L5 L6} | FULL_HANDLING_UNIT | ",
+                                       "P2 | DYNAMIC_PICKING | {AUTRE} | NEED | EA"))
+    assert cl.check_files(str(tmp_path), [REL], lessons) == []
+
+
+def test_lessons_are_not_checked_in_verified_green_scenarios(repo):
+    bad = "P1 | FIXED_PICKING | | FULL_HANDLING_UNIT | EA"
+    header = "refProductCode | wmsEnumPlantMode | wmsSectors | wmsEnumReplenishmentGoal | defaultRefLogisticUnitCode"
+    feature = (_plants_scenario("Vert", bad, header=header, feature=True, tag="@agent_1")
+               + _plants_scenario("Autre", bad, header=header))
+    write(os.path.join(repo, REL), feature)
+    scenarios = {"@agent_1": {"id": f"{REL}::Vert", "statut": "pertinent", "build": "build 547"}}
+    ar.record_green(repo, scenarios)
+    state = {"lots": [{"execution": {"scenarios": scenarios}}]}
+    ranges = ar.green_ranges(repo, state)
+    assert ranges == {REL: [(2, 6)]}
+    errors = cl.check_files(repo, [REL], _LESSONS_38_39, ranges)
+    assert len(errors) == 1 and "(l. 8, " in errors[0]               # seul le scénario non vérifié est contrôlé
+    assert len(cl.check_files(repo, [REL], _LESSONS_38_39)) == 2
+    assert ar.check_green(repo, state) == []
+
+
 # --- Reprise sans régénération, tests verts figés ---------------------------------------------------------------
 
 def _lot(numero, ids, statut="termine", green=False, files=("a.feature",)):
