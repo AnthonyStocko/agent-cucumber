@@ -264,3 +264,30 @@ def test_occupied_reserves_compare_the_copy_date_in_utc(tmp_path):
     assert ts._utc("") == "" and ts._utc("pas une date") == ""
     ts.occupied_reserves(str(tmp_path), [FEATURE], "schema_test", local, db)
     assert f"c.created_date <= '{expected.isoformat(timespec='seconds')}'" in db.sql[-1]
+
+
+def test_reserves_exclude_areas_of_default_replenishment_profile():
+    """Zones exclues par le profil « otherwise » de la règle Replenishment : jamais proposées comme réserves."""
+    lines = ['["FAS", "FAT"]']
+
+    def query(sql, schema):
+        if "kis_business_rule" in sql:
+            return [{"code": "p-000"}]
+        if "json_array_elements" in sql:
+            return [{"code": line} for line in lines] if "'p-000'" in sql else []
+        if "kis_profile_config" in sql:
+            return [{"code": "000 - Défaut"}]
+        if "ref_site" in sql and "gs1prefix" in sql:
+            return [{"code": "01@@9314895@@true"}]
+        return []
+
+    assert ts.excluded_reserve_areas("s", query)[0] == ("FAS", "FAT")
+    selection = ts.select("s", query)
+    reserve_sql = next(p["requete"] for p in selection["preuves"] if p["objet"] == "réserves vides")
+    assert "NOT IN ('FAS', 'FAT')" in reserve_sql
+    assert any("« 000 - Défaut » : zones exclues FAS, FAT" in p["resultat"] for p in selection["preuves"])
+    # Une ligne du profil sans filtre de zone accepte toutes les zones : rien n'est exclu
+    lines.append(ts.NO_AREA)
+    assert ts.excluded_reserve_areas("s", query) == ((), "")
+    # Règle illisible : aucune exclusion
+    assert ts.excluded_reserve_areas("s", lambda sql, schema: []) == ((), "")
