@@ -3,7 +3,9 @@ Sélection déterministe des données de test (0 token), avant d'écrire ou de c
 
 Lue dans le schéma des tests (copie restaurée en configuration copiée, état après init sinon), en lecture seule :
 - réserves VIDES : mode NA, disponibilité INOUT, emplacement libre (ref_location.status FREE), ni contenu, ni UM, ni
-  implantation, ni verrou, ni blocage ; dans le secteur de stockage des emplacements déjà cités par le test s'il y en
+  implantation, ni verrou, ni blocage ; hors des zones exclues par le profil de réapprovisionnement par défaut du
+  client (règle Replenishment, branche « otherwise » : une réserve exclue ne réapprovisionne aucun picking, la campagne
+  reste en manquant — Canson, 08/12/2026, build 740) ; dans le secteur de stockage des emplacements déjà cités par le test s'il y en
   a (secteur cohérent), sinon dans le secteur le mieux fourni ;
 - emplacements de picking fixe LIBRES (à implanter par le test pour son propre produit) ;
 - préfixe GS1 du site et codes d'UM conformes (18 chiffres, clé GS1), absents de la base ;
@@ -17,6 +19,7 @@ résultat) sont injectées dans le prompt : l'agent ne les choisit plus lui-mêm
 Configuration copiée : une réserve occupée dans la copie (contenu antérieur à la copie) est refusée au contrôle des
 fichiers (mélange de produits interdit par les contraintes de l'emplacement).
 """
+import json
 import os
 import re
 import time
@@ -45,6 +48,7 @@ TRANSPORT_SQL = (
 _LOCATION_JOIN = (
     "FROM wms_location l JOIN ref_location rl ON rl.ref_location_id = l.ref_location_id "
     "JOIN ref_site s ON s.ref_site_id = rl.ref_site_id "
+    "LEFT JOIN ref_location_area la ON la.ref_location_area_id = rl.ref_location_area_id "
     "LEFT JOIN wms_sector_action sas ON sas.wms_sector_action_id = l.wms_sector_action_storage_id "
     "LEFT JOIN wms_sector ss ON ss.wms_sector_id = sas.wms_sector_id "
     "LEFT JOIN wms_sector_action sap ON sap.wms_sector_action_id = l.wms_sector_action_prep_id "
@@ -114,6 +118,44 @@ def um_codes(prefix: str, count: int, seed: int = None) -> list:
     return out
 
 
+# Champs extraits en SQL : les requêtes de la copie tronquent les cellules longues (JSON de la règle ou du profil)
+REPLENISHMENT_RULE_SQL = (
+    "SELECT coalesce(v.rules::json->'userRule'->>'otherwise', v.rules::json->'defaultRule'->>'otherwise') AS code "
+    "FROM kis_business_rule b JOIN kis_business_rule_version v ON v.id = b.business_rule_version "
+    "WHERE b.name = 'Replenishment'")
+_AREA_FILTER = "wmsContent.wmsLocation.refLocation.refLocationArea.code"
+NO_AREA = "-"
+
+
+def excluded_reserve_areas(schema: str, query) -> tuple:
+    """
+    (zones exclues, preuve) du profil de réapprovisionnement par défaut du client : branche « otherwise » de la règle
+    Replenishment (règle du client, à défaut celle du Standard), profil dont TOUTES les lignes excluent la zone
+    (« refLocationArea.code » en $notIn ; une ligne sans ce filtre accepte toutes les zones). ((), '') si la règle ou
+    le profil est illisible : aucune zone exclue.
+    """
+    rows = _rows(query, REPLENISHMENT_RULE_SQL, schema)
+    profile_id = rows[0][0].strip() if rows else ""
+    if not _CODE.match(profile_id):
+        return (), ""
+    lines = _rows(query, f"SELECT coalesce((line->'filter'->'{_AREA_FILTER}'->'$notIn')::text, '{NO_AREA}') AS code "
+                         f"FROM kis_profile_config, json_array_elements(config::json->'lines') AS line "
+                         f"WHERE profile_config_id::text = '{profile_id}'", schema)
+    excluded = None
+    for line in lines:
+        try:
+            areas = set(map(str, json.loads(SEP.join(line)))) if SEP.join(line).strip() != NO_AREA else set()
+        except ValueError:
+            areas = set()
+        excluded = areas if excluded is None else excluded & areas
+    if not excluded:
+        return (), ""
+    name = _rows(query, f"SELECT name AS code FROM kis_profile_config WHERE profile_config_id::text = '{profile_id}'",
+                 schema)
+    return tuple(sorted(excluded)), (f"règle Replenishment, profil par défaut « {SEP.join(name[0]) if name else profile_id} »"
+                                     f" : zones exclues {', '.join(sorted(excluded))}")
+
+
 def select(schema: str, query, worktree: str = "", current_files: list = (), site: str = "") -> dict:
     """
     Données de test choisies dans `schema` : {site, gs1, reserves, secteur, pickings, um, donneur_ordres, statuts,
@@ -136,7 +178,12 @@ def select(schema: str, query, worktree: str = "", current_files: list = (), sit
                             f"WHERE rl.code IN ({_quote(sorted(mine))}) GROUP BY ss.code ORDER BY count(*) DESC",
                      schema)
         sector = next((r[0] for r in rows if r[0]), "")
+    excluded, excluded_proof = excluded_reserve_areas(schema, query)
+    if excluded_proof:
+        proofs.append({"objet": "zones de réserve exclues du réapprovisionnement", "requete": REPLENISHMENT_RULE_SQL,
+                       "resultat": excluded_proof})
     reserve_where = (f"WHERE s.code = '{site}' AND l.plant_mode = 'NA' AND l.availability = 'INOUT' AND {_FREE}"
+                     + (f" AND coalesce(la.code, '') NOT IN ({_quote(excluded)})" if excluded else "")
                      + (f" AND rl.code NOT IN ({_quote(sorted(others | mine))})" if others | mine else ""))
     if not sector:
         rows = _rows(query, f"SELECT coalesce(ss.code, '') || '@@' || count(*) AS code {_LOCATION_JOIN}"
