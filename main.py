@@ -81,7 +81,7 @@ from agent_socle import (bitbucket_std,
     skills)
 from agent_socle.jira_cli import attach_files, create_or_get_issue
 from tools import cucumber_java21, cucumber_repo_setup, cucumber_simple, cucumber_simple_init
-from tools import cucumber_agent_defects, cucumber_boucle_run, cucumber_configuration, cucumber_working_memory
+from tools import cucumber_agent_defects, cucumber_boucle_run, cucumber_configuration, cucumber_working_memory, cucumber_data_isolation
 from agent_socle import jira_guard, odatio_docs
 from agent_socle.chemins import DATA_DIR
 # Dossier des modules du socle (CLI lancées par Claude : db_tools, bitbucket_code, groundcover_tools…)
@@ -2277,6 +2277,10 @@ def check_cucumber_lot(client: str, label: str, worktree: str, base: str, cucumb
     # Aucune valeur du profil d'un autre client (clear, sites, codes, chemins) dans les fichiers du lot
     own_profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(client))
     errors += cucumber_isolation.check_files(client, worktree, files, own_profile, cucumber_std_dir)
+    # Données uniques par feature : aucun code créé par le lot déjà écrit dans une autre feature (la suite complète
+    # n'est pas rejouée après chaque lot, cucumber_delivery.full_run_due)
+    errors += cucumber_data_isolation.check_lot(worktree, base, files, own_profile.get("init_features_tous")
+                                                or own_profile.get("init_features") or [])
     # Configuration copiée : aucune donnée métier de la copie (OP, UP, produit…) reprise, le test crée les siennes
     errors += cucumber_copied_config.check_business_data(worktree, files, own_profile)
     # Configuration copiée : jamais de stock sur une réserve occupée dans la copie (mélange de produits refusé)
@@ -4125,6 +4129,36 @@ def latest_full_run(client: str) -> dict:
         if analysis.get("run_complet") and not analysis.get("non_analyse"):
             return analysis
     return {}
+
+
+def last_full_run_delivery(state: dict) -> dict:
+    """Dernière livraison qui a obtenu un run complet de la branche de travail ({} si aucune)."""
+    for delivery in reversed(state.get("livraisons") or []):
+        if delivery.get("commit") and any(r.get("type") == "complet" and r.get("import")
+                                          for r in delivery.get("runs") or []):
+            return delivery
+    return {}
+
+
+def full_run_decision(state: dict, worktree: str, profile: dict, now: datetime = None) -> tuple:
+    """
+    Run complet groupé (cucumber_delivery.full_run_due) : (lancer le run complet et la promotion maintenant, motif).
+    Référence : la dernière livraison qui a obtenu un run complet ; code partagé modifié depuis son commit (depuis
+    la base de la génération si la branche a été recréée), lots terminés et heures écoulées depuis elle.
+    """
+    last = last_full_run_delivery(state)
+    start = last.get("commit", "")
+    if start and cucumber_tools._git(worktree, "merge-base", "--is-ancestor", start, "HEAD").returncode != 0:
+        start = ""
+    init = profile.get("init_features_tous") or profile.get("init_features") or []
+    shared = cucumber_delivery.shared_changes(worktree, start or state.get("base", ""), init)
+    hours, lots = None, 0
+    if last.get("date"):
+        since = datetime.fromisoformat(last["date"])
+        hours = max(0.0, ((now or datetime.now()) - since).total_seconds() / 3600)
+        lots = sum(1 for lot in state.get("lots") or [] if lot.get("statut") == "termine"
+                   and (lot.get("fin") or "") >= last["date"])
+    return cucumber_delivery.full_run_due(shared, lots, hours)
 
 
 def autonomous_delivery(client: str, state: dict, worktree: str, profile: dict, guarded: dict = None,
@@ -6538,12 +6572,19 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             verify_mode, verify_message, unverified_status = "", init["message"], "environnement"
     # Connaissances partagées du client (couverture, santé, à revoir, runs importés...), dans la partie fixe des lots
     shared = consult_knowledge(project, client=client, tags=["cucumber"])
+    # Codes de données déjà écrits dans les features (règle « données uniques par feature ») : fichier réécrit avant
+    # chaque lot, même chemin (le prompt système des lots reste en cache)
+    used_codes_file = os.path.join(cucumber_tools.cache_dir(client), cucumber_data_isolation.USED_CODES_FILE)
+    isolation_init = profile.get("init_features_tous") or profile.get("init_features") or []
+    if cucumber_data_isolation.enabled():
+        cucumber_data_isolation.write_used_codes(used_codes_file, worktree, isolation_init)
     fixed_values = {
         "client_name": client, "token_saving_rules": token_saving_rules,
         # Adresse de livraison de test (profil, sinon défaut de l'agent) et données de référentiel jamais inventées :
         # prompt système des lots et prompts de correction
         "donnees_test": cucumber_test_data.prompt_block(profile) + cucumber_lessons.prompt_block(client)
-        + test_selection_block(client, worktree) + cleanup_block(),
+        + test_selection_block(client, worktree) + cleanup_block()
+        + (cucumber_data_isolation.prompt_block(used_codes_file) if cucumber_data_isolation.enabled() else ""),
         "knowledge_block": f"\n{shared['bloc']}\n" if shared["bloc"] else "",
         # Documentation développeur ODATiO (lecture seule) : partie variable des lots, corrections et revue (le prompt
         # système des lots, en cache, n'en dépend pas)
@@ -6695,6 +6736,9 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             print(f"[LOT {label}] Reprise de la correction et de la vérification ({len(files)} fichier(s)).")
         else:
             just_written = True
+            if cucumber_data_isolation.enabled():
+                # Codes des lots précédents compris
+                cucumber_data_isolation.write_used_codes(used_codes_file, worktree, isolation_init)
             # Exemple du lot : la feature Standard la mieux classée, à défaut les exemples globaux
             example = cucumber_tools.lot_example(lot_specs)
             values = {**fixed_values, "examples": f"'{example}'"} if example else fixed_values
@@ -6980,9 +7024,22 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
                  "réinitialisation du quota finira le lot puis livrera."))
         exit_code = 1
     elif exit_code == 0 and os.path.exists(patch_file):
-        # Livraison autonome (profil) : push de la branche de travail, run complet, promotion si non-régression
-        autonomous_delivery(client, state, worktree, profile, guarded, args.cucumber_repo, args.cucumber_base_branch,
-                            local_client_repo, project)
+        # Livraison autonome (profil) : push de la branche de travail, run complet, promotion si non-régression.
+        # Run complet groupé : différé tant que le lot n'a pas touché de code partagé (seuils de lots et d'heures) ;
+        # les runs du garde-fou des corrections, déjà obtenus, sont toujours utilisés
+        due, reason = (True, "") if guarded or not profile.get("livraison_autonome") else             full_run_decision(state, worktree, profile)
+        if due:
+            if reason:
+                print(f"[LIVRAISON] Run complet lancé : {reason}.")
+            state.pop("livraison_differee", None)
+            autonomous_delivery(client, state, worktree, profile, guarded, args.cucumber_repo,
+                                args.cucumber_base_branch, local_client_repo, project)
+        else:
+            print(f"[LIVRAISON] ⏭ {reason}. Promotion au prochain run complet groupé (CUCUMBER_RUN_COMPLET=lot pour "
+                  f"l'ancien comportement).")
+            state["livraison_differee"] = {"date": datetime.now().isoformat(timespec="seconds"), "motif": reason,
+                                           "commit": cucumber_tools.rev_parse(worktree, "HEAD")}
+            cucumber_tools.save_state(client, state)
     coverage_file = cucumber_tools.write_coverage_summary(client, inventory, state)
     print(f"[CUCUMBER] Récapitulatif : {coverage_file}")
     cucumber_spare.wait_all(print)
