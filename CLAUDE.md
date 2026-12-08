@@ -137,3 +137,28 @@ agent-dev-tool-savoye de corriger le code ou les prompts d'agent-cucumber, puis 
 - Une seule exécution Jenkins par itération (feature entière, échecs compris) au lieu de deux : même couverture,
   un seul passage du verrou.
 - Le code de la boucle elle-même n'est pas rechargé pendant qu'elle tourne (les étapes le sont).
+
+## 7. Run complet groupé et données uniques par feature (décision du 8 décembre 2026)
+
+Un run complet de la suite dure environ 80 minutes. Avant cette décision, la livraison autonome en lançait 1 à 2
+après chaque génération, et une branche qui ajoutait des tests verts sans corriger les échecs existants n'était
+jamais promue (règle « moins d'échecs »).
+
+- **Run complet groupé** (`cucumber_delivery.full_run_due`, `main.full_run_decision`) : en fin de génération, le
+  run complet et la promotion ne sont lancés que si (1) du code partagé a été modifié depuis le dernier run complet
+  de la branche de travail (`shared_changes` : fichier supprimé ou renommé, lignes retirées, feature d'init
+  touchée ; un fichier ajouté ou seulement complété n'en est pas), (2) `CUCUMBER_RUN_COMPLET_LOTS` lots (5) sont
+  terminés depuis, (3) ce run a plus de `CUCUMBER_RUN_COMPLET_HEURES` heures (24), ou (4) il n'existe aucun run
+  complet de référence. Sinon : `etat.json` › `livraison_differee`. Les lots de correction gardent leur garde-fou
+  (deux runs complets). `CUCUMBER_RUN_COMPLET=lot` rétablit l'ancien comportement.
+- **Données uniques par feature** (`cucumber_data_isolation`) : un code de données (OP, UM, commande, fichier :
+  forme `cucumber_import._DATA_CODE`) introduit par une feature d'un lot et déjà écrit dans une autre feature est
+  une erreur de lot, corrigée par l'agent. La liste des codes déjà utilisés (`codes_utilises.md` du cache client,
+  réécrite avant chaque lot) est citée dans le prompt système des lots. Restent partagés : codes des features
+  d'init, clés de tickets en tag, codes repris par au moins `SHARED_MAX` features. `CUCUMBER_DATA_ISOLATION=0`
+  désactive le contrôle.
+- **Promotion** (`promotion_verdict`) : à échecs égaux, une branche est promue si elle ajoute des tests (scénarios
+  absents du run de référence) et n'a aucun nouvel échec.
+- Limite connue : une interaction entre tests qui ne passe pas par un code de données (état laissé par un
+  scénario, paramétrage modifié, codes numériques) n'est vue qu'au run complet groupé ; la preuve de nettoyage
+  (second run sans restauration) en couvre une partie.

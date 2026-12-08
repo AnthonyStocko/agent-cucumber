@@ -14,8 +14,14 @@ promotion, annulation) — un refus arrête avant l'appel à Git, avec un messag
 
 Déroulé (main.autonomous_delivery) : commit sur la branche de travail (message structuré, commit_message), push,
 run complet sur cette branche, puis promotion vers la branche cible par fusion rapide SEULEMENT si promotion_verdict
-l'accepte (moins d'échecs que le run de référence, aucun nouvel échec, init verte ; suite entièrement verte : deux
-runs complets verts consécutifs). Retour arrière (regression_to_revert, revert_on_target) : commit d'annulation
+l'accepte (moins d'échecs que le run de référence, ou autant s'il ajoute des tests ; aucun nouvel échec, init verte ;
+suite entièrement verte : deux runs complets verts consécutifs).
+
+Run complet groupé (full_run_due, CUCUMBER_RUN_COMPLET=groupe, défaut) : à la fin d'une génération, le run complet
+et la promotion ne sont lancés que si le lot a modifié du code partagé (shared_changes), ou tous les
+CUCUMBER_RUN_COMPLET_LOTS lots, ou si le dernier run complet a plus de CUCUMBER_RUN_COMPLET_HEURES heures. Sinon le
+lot reste jugé par sa vérification (client, nettoyage, mutation) et par le contrôle « données uniques par feature »
+(cucumber_data_isolation). CUCUMBER_RUN_COMPLET=lot : run complet après chaque génération (ancien comportement). Retour arrière (regression_to_revert, revert_on_target) : commit d'annulation
 (git revert) poussé sans forcer, jamais de réécriture d'historique.
 """
 import json
@@ -299,6 +305,81 @@ def failing(analysis: dict) -> set:
     return {i for i, r in ((analysis or {}).get("resultats") or {}).items() if r.get("statut") != "passe"}
 
 
+def added_tests(reference: dict, run: dict) -> list:
+    """Scénarios du run absents du run de référence (tests ajoutés par la branche de travail)."""
+    return sorted(set((run or {}).get("resultats") or {}) - set((reference or {}).get("resultats") or {}))
+
+
+FULL_RUN_LOTS = 5
+FULL_RUN_HOURS = 24
+
+
+def _setting(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def full_run_mode() -> str:
+    """« groupe » (défaut) ou « lot » (CUCUMBER_RUN_COMPLET)."""
+    return "lot" if os.getenv("CUCUMBER_RUN_COMPLET", "").strip().lower() == "lot" else "groupe"
+
+
+def shared_changes(worktree: str, start: str, init_features=()) -> list:
+    """
+    Fichiers partagés modifiés depuis `start` (début de l'exécution) : fichier supprimé, renommé ou dont des lignes
+    sont retirées, et toute feature d'init touchée. Un fichier ajouté, ou complété sans ligne retirée (nouveau step
+    dans une classe existante, nouveau scénario), n'en est pas : il est couvert par la vérification du lot.
+    """
+    if not worktree or not start:
+        return []
+    init, out = set(init_features or ()), []
+    # Sans détection des renommages : un fichier renommé compte comme supprimé (partagé) puis ajouté
+    status = {}
+    for line in _git(worktree, "diff", "--name-status", "--no-renames", f"{start}..HEAD").stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2:
+            status[parts[1]] = parts[0][:1]
+    for line in _git(worktree, "diff", "--numstat", "--no-renames", f"{start}..HEAD").stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        added, removed, rel = parts
+        kind = status.get(rel, "M")
+        if kind == "D":
+            out.append(f"{rel} (supprimé)")
+        elif rel in init:
+            out.append(f"{rel} (init du client)")
+        elif kind != "A" and removed not in ("0", "-"):
+            out.append(f"{rel} ({removed} ligne(s) retirée(s) ou modifiée(s))")
+        elif kind != "A" and removed == "-":
+            out.append(f"{rel} (fichier binaire modifié)")
+    return sorted(dict.fromkeys(out))
+
+
+def full_run_due(shared: list, lots_since: int, hours_since, mode: str = None) -> tuple:
+    """
+    (run complet et promotion à lancer maintenant, motif). `shared` : shared_changes ; `lots_since` : lots terminés
+    depuis le dernier run complet ; `hours_since` : son âge en heures (None : aucun run complet de référence).
+    """
+    mode = mode or full_run_mode()
+    lots, hours = int(_setting("CUCUMBER_RUN_COMPLET_LOTS", FULL_RUN_LOTS)), _setting("CUCUMBER_RUN_COMPLET_HEURES",
+                                                                                      FULL_RUN_HOURS)
+    if mode == "lot":
+        return True, "run complet après chaque génération (CUCUMBER_RUN_COMPLET=lot)"
+    if shared:
+        return True, f"code partagé modifié : {', '.join(shared[:5])}" + (" …" if len(shared) > 5 else "")
+    if hours_since is None:
+        return True, "aucun run complet de référence"
+    if lots_since >= lots:
+        return True, f"{lots_since} lot(s) depuis le dernier run complet (seuil {lots})"
+    if hours_since >= hours:
+        return True, f"dernier run complet il y a {hours_since:.0f} h (seuil {hours:g} h)"
+    return False, (f"run complet groupé différé : {lots_since} lot(s) depuis le dernier run complet (seuil {lots}), "
+                   f"il y a {hours_since:.1f} h (seuil {hours:g} h) ; aucun code partagé modifié")
+
+
 def refused_by_run(reference: dict, run: dict, allow_equal: bool = False) -> str:
     """
     Motif pour lequel ce run complet suffit à refuser la promotion, quel que soit le run suivant ('' sinon) : init en
@@ -320,8 +401,8 @@ def refused_by_run(reference: dict, run: dict, allow_equal: bool = False) -> str
 def promotion_verdict(reference: dict, runs: list, allow_equal: bool = False) -> dict:
     """
     Promotion de la branche de travail : {ok, motif}. Chaque run complet sur la branche de travail : init verte,
-    aucun nouvel échec face au run de référence, moins d'échecs que lui ; suite de référence entièrement verte (ou
-    absente) : deux runs complets verts consécutifs.
+    aucun nouvel échec face au run de référence, moins d'échecs que lui (ou autant si la branche ajoute des tests) ;
+    suite de référence entièrement verte (ou absente) : deux runs complets verts consécutifs.
     """
     before = failing(reference)
     green_suite = bool(reference) and not before and not (reference or {}).get("init_en_echec")
@@ -350,9 +431,15 @@ def promotion_verdict(reference: dict, runs: list, allow_equal: bool = False) ->
             return {"ok": False, "motif": "suite entièrement verte : deux runs complets verts consécutifs exigés "
                                           f"({len(greens)} vert(s) sur {len(runs)})"}
         return {"ok": True, "motif": "deux runs complets verts consécutifs"}
+    added = added_tests(reference, last)
+    if len(failing(last)) == len(before) and added:
+        # Branche qui ajoute des tests verts sans corriger les échecs existants : livrable (sinon jamais promue tant
+        # que ces échecs restent)
+        return {"ok": True, "motif": f"{len(before)} échec(s) inchangé(s), {len(added)} test(s) ajouté(s), aucun "
+                                     f"nouvel échec, init verte"}
     if len(failing(last)) >= len(before):
         return {"ok": False, "motif": f"pas moins d'échecs : {len(failing(last))} pour {len(before)} au run de "
-                                      f"référence"}
+                                      f"référence, aucun test ajouté"}
     return {"ok": True, "motif": f"{len(before)} → {len(failing(last))} échec(s), aucun nouvel échec, init verte"}
 
 
