@@ -1634,6 +1634,12 @@ def render_coverage(client: str, features: list, risky: dict, disabled: bool) ->
                             f"({share:.0%})")
     if full_run:
         st.caption(f"Tient compte du dernier run complet : [build {full_run['build']}]({full_run['url']}).")
+        for cause in cucumber_simple.common_causes(full_run).values():
+            st.warning(f"Run complet build {full_run['build']} : {cause['scenarios']} scénarios de "
+                       f"{cause['fichiers']} features échouent sur la même cause (« {short(cause['step'])} » — "
+                       f"{short(cause['message'])}). Cause commune (environnement ou paramétrage du run) : les fonctionnalités "
+                       f"vérifiées vertes restent couvertes ; relancer un run complet une fois la cause levée.",
+                       icon=":material/warning:")
     filters = {"Toutes": None, **{label: key for key, label in cucumber_simple.COVERAGE_STATES.items()}}
     chosen_filter = st.segmented_control("Afficher", list(filters), default="Toutes",
                                          key=f"cs_filter_{client}", label_visibility="collapsed") or "Toutes"

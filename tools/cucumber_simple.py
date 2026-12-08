@@ -386,26 +386,67 @@ def last_full_run(client: str) -> dict:
     return {}
 
 
-def _full_run_failure(lots: list, full_run: dict) -> str:
+# Cause commune d'un run complet : un même échec (même step, même message aux nombres près) dans au moins
+# COMMON_CAUSE_MIN_SCENARIOS scénarios répartis sur au moins COMMON_CAUSE_MIN_FEATURES fichiers .feature. Un tel échec
+# en masse vient de l'environnement du run (copie de référence, déploiement, step partagée) et non du test d'une
+# fonctionnalité : il ne fait pas repasser « à corriger » une fonctionnalité vérifiée verte par son lot.
+COMMON_CAUSE_MIN_SCENARIOS = 5
+COMMON_CAUSE_MIN_FEATURES = 3
+
+
+def _cause_key(result: dict) -> tuple:
+    """Clé de regroupement d'un échec : step et première ligne du message, nombres masqués (identifiants du run)."""
+    message = (result.get("message") or "").strip().splitlines()[0:1]
+    return tuple(re.sub(r"\d+", "#", text.strip()) for text in (result.get("step") or "", message[0] if message else ""))
+
+
+def common_causes(full_run: dict) -> dict:
     """
-    Échec, au dernier run complet, d'un scénario des fichiers .feature écrits par `lots` ('' sinon). Ignoré si un lot
-    a été vérifié après ce run (son résultat est plus récent).
+    Causes communes du run complet `full_run` : {clé de cause: {step, message, scenarios, fichiers}} pour les échecs
+    identiques assez nombreux et répartis sur assez de features (COMMON_CAUSE_MIN_*) ; {} sinon.
+    """
+    groups = {}
+    for key, result in ((full_run or {}).get("resultats") or {}).items():
+        if result.get("statut") != "echoue":
+            continue
+        group = groups.setdefault(_cause_key(result), {"step": result.get("step") or "",
+                                                       "message": result.get("message") or "",
+                                                       "scenarios": 0, "fichiers": set()})
+        group["scenarios"] += 1
+        group["fichiers"].add(key.split("::", 1)[0])
+    return {k: {**g, "fichiers": len(g["fichiers"])} for k, g in groups.items()
+            if g["scenarios"] >= COMMON_CAUSE_MIN_SCENARIOS and len(g["fichiers"]) >= COMMON_CAUSE_MIN_FEATURES}
+
+
+def _full_run_failure(lots: list, full_run: dict, causes: dict = None) -> tuple:
+    """
+    (échec, note) au dernier run complet pour les fichiers .feature écrits par `lots`. `échec` : premier scénario en
+    échec qui ne relève pas d'une cause commune du run (`causes`, common_causes) ; `note` : phrase quand les seuls
+    échecs sont dus à une cause commune (la fonctionnalité reste couverte, la cause est signalée). ('', '') si un lot
+    a été vérifié après ce run (son résultat est plus récent) ou si rien n'échoue.
     """
     if not full_run:
-        return ""
+        return "", ""
     lot_builds = [_build_number(s.get("build")) for lot in lots
                   for s in ((lot.get("execution") or {}).get("scenarios") or {}).values()]
     if lot_builds and max(lot_builds) > full_run["build"]:
-        return ""
+        return "", ""
+    causes = common_causes(full_run) if causes is None else causes
     files = {f for lot in lots for f in lot.get("fichiers") or [] if f.endswith(".feature")}
     failed = [(k.split("::", 1)[1], r) for k, r in full_run["resultats"].items()
               if k.split("::", 1)[0] in files and r.get("statut") == "echoue"]
-    if not failed:
-        return ""
-    title, result = failed[0]
-    more = f" (+{len(failed) - 1} autre(s))" if len(failed) > 1 else ""
-    return (f"Échoue au dernier run complet (build {full_run['build']}) : « {title} »{more} — "
-            f"{result.get('step') or result.get('message') or 'échec'}")
+    own = [(title, r) for title, r in failed if _cause_key(r) not in causes]
+    if own:
+        title, result = own[0]
+        more = f" (+{len(own) - 1} autre(s))" if len(own) > 1 else ""
+        return (f"Échoue au dernier run complet (build {full_run['build']}) : « {title} »{more} — "
+                f"{result.get('step') or result.get('message') or 'échec'}"), ""
+    if failed:
+        cause = causes[_cause_key(failed[0][1])]
+        return "", (f"{len(failed)} scénario(s) en échec au run complet (build {full_run['build']}) sur une cause "
+                    f"commune à {cause['scenarios']} scénarios de {cause['fichiers']} features "
+                    f"(« {cause['step'] or cause['message']} ») : environnement ou paramétrage du run, pas ce test.")
+    return "", ""
 
 
 def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
@@ -414,10 +455,12 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
     vérifié par exécution), « a_corriger » (test écrit mais pas vert) ou « non_couverte » (aucun test écrit). Même
     règle que la relance de main.py (cucumber_tools.mark_reprise : dernier lot écrit, vert selon lot_green), pour
     qu'une fonctionnalité affichée « à corriger » soit bien reprise quand on la lance. Une fonctionnalité verte dont un
-    scénario échoue au dernier run complet (`full_run`, last_full_run) plus récent que ses lots passe « à corriger ».
+    scénario échoue au dernier run complet (`full_run`, last_full_run) plus récent que ses lots passe « à corriger »,
+    sauf si cet échec est une cause commune du run (common_causes) : elle reste couverte et la cause est signalée.
     Ordre : à corriger, puis non couvertes, puis couvertes ; ordre de `features` conservé dans chaque groupe.
     """
     from tools import cucumber_tools
+    causes = common_causes(full_run)
     rows = []
     for feature in features or []:
         ids = [i for i in feature["id"].split(",") if i]
@@ -427,7 +470,8 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
             rows.append({**row, "etat": "non_couverte", "resultat": "Aucun test pour l'instant."})
             continue
         red = [i for i in ids if not (lots[i] and cucumber_tools.lot_green(lots[i]))]
-        failure = "" if red else _full_run_failure([lot for lot in lots.values() if lot], full_run)
+        failure, note = ("", "") if red else _full_run_failure([lot for lot in lots.values() if lot], full_run,
+                                                                causes)
         if failure:
             # Lot vert pour main.py (--reprise ne le relancerait pas) : corrigé depuis cet import (--from-import)
             rows.append({**row, "etat": "a_corriger", "resultat": failure, "import": full_run["numero"]})
@@ -435,7 +479,8 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
         if not red:
             scenarios = {k for lot in lots.values() for k in ((lot.get("execution") or {}).get("scenarios") or {})}
             rows.append({**row, "etat": "couverte",
-                         "resultat": f"{len(scenarios)} scénario(s) vert(s), vérifié(s) par exécution."})
+                         "resultat": f"{len(scenarios)} scénario(s) vert(s), vérifié(s) par exécution."
+                                     + (f" {note}" if note else "")})
             continue
         detail = feature_result(state, red[0]) if lots[red[0]] else {"vert": False,
                                                                      "resultat": "Aucun test pour cette tâche."}
