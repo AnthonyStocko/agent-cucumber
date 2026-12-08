@@ -524,6 +524,28 @@ def test_coverage_rows_green_lot_failing_in_newer_full_run(monkeypatch):
     assert cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}], run)[0]["etat"] == "couverte"
 
 
+def test_coverage_rows_common_cause_of_full_run_keeps_feature_covered(monkeypatch):
+    """Même échec dans beaucoup de features au run complet : cause commune (environnement), la feature reste couverte."""
+    monkeypatch.setenv("CUCUMBER_CLEANUP_PROOF", "1")
+    state = _coverage_state()
+    state["lots"][0]["execution"]["scenarios"]["x"]["build"] = "https://jenkins/job/X/10"
+    common = {"statut": "echoue", "step": "PREP- Campagne", "message": "AssertionError: campaign 246 has no order"}
+    results = {"a.feature::1": {**common, "message": "AssertionError: campaign 251 has no order"}}
+    results.update({f"f{n}.feature::s{n}": dict(common) for n in range(5)})
+    run = {"numero": 4, "build": 12, "url": "u", "resultats": results}
+    causes = cs.common_causes(run)
+    assert len(causes) == 1 and next(iter(causes.values()))["scenarios"] == 6
+    row = cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}], run)[0]
+    assert row["etat"] == "couverte" and "cause commune" in row["resultat"] and "build 12" in row["resultat"]
+    # Un échec propre à la feature en plus de la cause commune : à corriger, sur cet échec-là
+    results["a.feature::témoin"] = {"statut": "echoue", "step": "CONTENT- X"}
+    row = cs.coverage_rows(state, [{"id": "sp-a", "libelle": "A"}], run)[0]
+    assert row["etat"] == "a_corriger" and "témoin" in row["resultat"]
+    # Trop peu de features touchées : pas une cause commune
+    few = {f"a.feature::s{n}": dict(common) for n in range(6)}
+    assert cs.common_causes({"build": 12, "resultats": few}) == {}
+
+
 def test_running_run_describes_current_run_in_plain_words():
     from datetime import datetime
     holder = {"debut": "2026-12-01T14:04:47",
