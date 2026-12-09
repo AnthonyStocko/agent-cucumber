@@ -287,30 +287,9 @@ def run_restore_config(client: str, source_schema: str, target_schema: str, back
             print(f"[CONFIG CLIENT] ❌ Copie de référence refusée : option « {cucumber_copied_config.LABEL} » "
                   f"inactive ou schéma cible {target_schema} différent du schéma de test du profil ({expected or '?'}).")
             return 2
-        entry = db_restore.restore_client_config(client, source_schema, target_schema, log, busy,
-                                                 allowed_pool=expected,
-                                                 reference_dir=cucumber_copied_config.reference_dir(client))
-        if entry["ok"] and entry.get("reference"):
-            codes = {}
-            try:
-                codes = copied_reference_codes(target_schema)
-            except Exception as e:  # noqa: BLE001 - codes non lus : la référence reste utilisable
-                print(f"[CONFIG CLIENT] ⚠️ Codes de référence non lus dans la copie : {str(e)[:200]}")
-            # Branchements de la copie vers les services externes du client (adresses de production) : listés avec
-            # la neutralisation proposée, repris à l'étape 4
-            load_job_values(client, profile)       # adresses des services de test du job : masquées
-            connections = cucumber_copied_config.external_connections(target_schema, cucumber_copied_config.copy_rows)
-            for line in cucumber_copied_config.connections_lines(connections):
-                print(f"[CONFIG CLIENT] ⚠️ Branchement externe de la copie : {line}")
-            # Version réelle de la base copiée (modèle de données, déploiements Studio) : comparée à la source avant
-            # chaque run, la référence est invalidée si la source a changé
-            versions = cucumber_copied_config.version_signature(target_schema, cucumber_copied_config.copy_query)
-            reference = cucumber_copied_config.record_reference(client, cucumber_copied_config.new_reference_entry(
-                entry["source"], target_schema, cucumber_copied_config.app_version(profile), entry["reference"],
-                codes, entry.get("sauvegarde", ""), connections, versions))
-            print(f"[CONFIG CLIENT] Copie de référence : {reference['dump']} (version "
-                  f"{reference['version'] or 'non déterminée'}) ; "
-                  + ", ".join(f"{k} {v.get('total', 0)}" for k, v in codes.items()) + ".")
+        # Copie, instantané « référence », codes, branchements et empreinte de version (cucumber_copied_config)
+        entry = cucumber_copied_config.make_reference(client, source_schema, target_schema, profile, log, busy,
+                                                      on_copied=lambda: load_job_values(client, profile))
     else:
         entry = (db_restore.restore_backup(client, backup, target_schema, log, busy) if backup else
                  db_restore.restore_client_config(client, source_schema, target_schema, log, busy))
@@ -5493,6 +5472,12 @@ def run_simple_init(client: str, client_root: str, cucumber_std_dir: str, std_ro
         if cucumber_copied_config.check_source_version(client, profile, force=True):
             profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(client))
         problem = cucumber_copied_config.reference_problem(profile)
+        if problem and cucumber_copied_config.recopy_source(profile):
+            # Copie périmée : refaite par l'agent depuis la même source, sans validation humaine
+            problem = cucumber_copied_config.autonomous_recopy(client, profile, problem,
+                                                               lambda m: print(f"[CONFIG COPIÉE] {m}"))
+            profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(client))
+            problem = problem or cucumber_copied_config.reference_problem(profile)
         if problem:
             simple_record(client, "init", "echec", f"Configuration copiée : {problem}.", detail)
             return 1

@@ -172,3 +172,9 @@ def _isolated_knowledge(tmp_path, monkeypatch):
                 else:
                     os.environ[name] = value
     monkeypatch.setattr(dotenv, "load_dotenv", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _no_autonomous_recopy(monkeypatch):
+    """Aucun test ne refait une vraie copie de base : la recopie autonome est activée explicitement, avec un faux."""
+    monkeypatch.setenv("CUCUMBER_COPIE_AUTO", "0")

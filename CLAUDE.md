@@ -162,3 +162,20 @@ jamais promue (règle « moins d'échecs »).
 - Limite connue : une interaction entre tests qui ne passe pas par un code de données (état laissé par un
   scénario, paramétrage modifié, codes numériques) n'est vue qu'au run complet groupé ; la preuve de nettoyage
   (second run sans restauration) en couvre une partie.
+
+## 8. Recopie autonome de la copie de référence (décision du 9 décembre 2026)
+
+L'agent décide seul de refaire la copie de référence (mode configuration copiée) : aucune validation humaine, aucune
+attente d'un tiers (fin d'un paramétrage).
+
+- **Quand** (`cucumber_copied_config.reference_problem`) : copie invalidée (version de l'application, base source
+  changée : `check_source_version`), copie faite dans un autre schéma, instantané perdu. La garde des runs
+  (`RunGuard.prepare` : lots, run complet, garde-fou) et l'init (`run_simple_init`) appellent `autonomous_recopy` au
+  lieu de refuser le run ; la copie fraîche sert de référence au run sans restauration.
+- **D'où** : même source que la copie actuelle (`recopy_source`) ; sans copie antérieure, le choix de la source
+  reste à l'étape 3. Jamais pendant un build Jenkins (`busy_builds`). `CUCUMBER_COPIE_AUTO=0` : demande à l'étape 3.
+- **Détection** : empreinte `version_signature` des tables de version Studio et des données de paramétrage sans
+  version (`ref_report_exchange`, `ref_report_doc` : nombre de lignes), lue avec `copy_rows` (`copy_query` remplace
+  le « | » : empreinte vide avant le 9 décembre). Cas d'origine : échange d'édition créé dans la source après la
+  copie, utilisé par une règle déjà copiée → ~20 scénarios rouges sans invalidation.
+- **IHM** : une copie périmée que l'agent sait refaire ne bloque pas les étapes 4 et 5 (`states`, clé `auto`).
