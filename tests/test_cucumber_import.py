@@ -153,6 +153,32 @@ def test_correction_lots_limited_to_chosen_feature_files(setup):
     assert cimp.add_correction_lots(dict(state, lots=list(state["lots"])), analysis, {"autre.feature"}) == []
     assert len(cimp.add_correction_lots(state, analysis, {REL})) == 1
 
+
+def test_red_scenarios_of_the_last_full_run_are_corrected_before_new_specifics(setup, monkeypatch):
+    """Imports 76-78 : 24-25 rouges gardés pendant que les générations ajoutaient de nouveaux spécifiques."""
+    repo, state = setup
+    imported = cimp.import_files(CLIENT, {"cucumber.json": _report({
+        "S0": "expected:<A> but was:<B>", "S1": "", "S2": "", "S3": ""}).encode()})
+    cimp.analyse(CLIENT, imported["numero"], state, repo)
+    path = os.path.join(cimp.imports_dir(CLIENT), str(imported["numero"]), "analyse.json")
+    with open(path, encoding="utf-8") as f:
+        stored = json.load(f)
+    stored["run_complet"] = True
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(stored, f)
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")
+    assert cimp.stabilisation_lots(CLIENT, state) == []
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    lots = cimp.stabilisation_lots(CLIENT, state)
+    assert [(lot["type"], lot["import"], list(lot["tags"])) for lot in lots] == [
+        ("correction", imported["numero"], [f"@agent_{CLIENT}_1_0"])]
+    # Déjà confié à un lot de correction de ce run : pas repris
+    assert cimp.stabilisation_lots(CLIENT, state) == []
+    # Lot exclu (annulé) : repris
+    lots[0]["statut"] = "exclu"
+    assert len(cimp.stabilisation_lots(CLIENT, state)) == 1
+
+
 def test_file_kinds():
     assert cimp.file_kind("r.json", _report({"S0": ""})) == "cucumber_json"
     assert cimp.file_kind("serveur.csv", "a;b\n") == "logs"

@@ -113,7 +113,9 @@ def test_bilan_sections_and_next_action(setup, tmp_path):
                                          "correction": "colonne status.id"}], "constats": [
              {"type": "defaut_code", "detail": "variable jamais remplie", "fichier": "Proc/customized.xml",
               "ligne": "42", "extrait": "<output to=\"x\"/>", "effet": "statut jamais posé",
-              "correction": "mapper la sortie", "certitude": "probable"}]}},
+              "correction": "mapper la sortie", "certitude": "probable"},
+             {"type": "a_corriger", "detail": "échange d'édition désactivé dans la copie", "fichier": REL,
+              "correction": "activer l'échange ou le créer dans le Given", "certitude": "à vérifier"}]}},
         {"numero": 3, "resultats": [{"id": "sp-1", "constats": [
             {"type": "comportement_surprenant", "detail": "traitement conditionné au niveau de log",
              "certitude": "à vérifier"}]}],
@@ -139,6 +141,9 @@ def test_bilan_sections_and_next_action(setup, tmp_path):
     markdown = open(bilan["fichier"], encoding="utf-8").read()
     assert markdown.index("Défauts détectés") < markdown.index("Corrigés") < markdown.index("# Import n°")
     assert "Proc/customized.xml:42" in markdown and "Correction suggérée : mapper la sortie" in markdown
+    # Version validée : ce qui est à corriger hors des tests est au rapport, avec sa correction
+    assert [f["detail"] for f in bilan["a_corriger"]] == ["échange d'édition désactivé dans la copie"]
+    assert "À corriger hors des tests" in markdown and "activer l'échange ou le créer dans le Given" in markdown
     a_revoir = open(os.path.join(worktree, "A_REVOIR.md"), encoding="utf-8").read()
     assert a_revoir.count(cb.BEGIN) == 1
     cb.after_import(CLIENT, analysis, state, worktree)   # bilan suivant : la section est remplacée

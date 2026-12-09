@@ -198,3 +198,13 @@ def test_specifics_finished_since_the_last_promotion_are_recently_done():
     # Lot d'avant la dernière promotion (livré) : un complément peut le refaire (couverture partielle)
     assert "sp-old" not in done
     assert ct.last_promotion(state) == "2026-12-03T21:15:25"
+
+
+def test_an_unstarted_correction_lot_is_never_cancelled_as_a_duplicate():
+    # Import 77 : un lot de correction n'a pas de spécifique (ids vide) ; il était annulé « doublon » avant de commencer
+    state = _state_of_this_morning()
+    state["lots"].append({"numero": 39, "statut": "a_faire", "complement": True, "type": "correction", "ids": [],
+                          "spec_correction": "sp-c", "import": 77})
+    ct.restore_unstarted_duplicates(state)
+    lot = next(l for l in state["lots"] if l["numero"] == 39)
+    assert lot["statut"] == "a_faire" and "annule" not in lot

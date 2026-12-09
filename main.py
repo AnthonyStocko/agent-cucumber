@@ -1454,6 +1454,41 @@ def hold_meaning_changes(client: str, worktree: str, before: dict, client_tag: s
             print(f"[LOT {label}] 🤖 Décision de l'agent ({cucumber_decisions.TYPES['donnees']}) : "
                   f"{change['proposition']} — appliquée, à relire dans le bilan.")
             continue
+        if change.get("applique") and verdict.get("verdict") != "code":
+            # Version validée (CUCUMBER_VERSION_VALIDEE) : le comportement observé fait foi, réalignement appliqué ;
+            # l'écart avec le ticket (ou son absence) va au rapport, le scénario n'est pas gardé rouge
+            motif = verdict.get("motif") or "aucun ticket exploitable"
+            cucumber_decisions.record_agent_decision(
+                client, "realignement", f"{change['proposition']} — version validée chez le client : {motif}",
+                fichier=change["fichier"], titre=change["titre"], scenario=identifier, lot=lot["numero"],
+                avant=change["avant"], apres=change["apres"], ticket=verdict.get("ticket", ""),
+                critere=verdict.get("critere", ""))
+            if change.get("ecart_ticket") and verdict.get("ticket"):
+                lot.setdefault("correction", {}).setdefault("constats", []).append({
+                    "type": "ecart_spec_code", "detail": f"{change['titre']} : test réaligné sur le comportement de "
+                                                         f"la version validée, différent du ticket {verdict['ticket']}",
+                    "fichier": change.get("code") or change["fichier"],
+                    "effet": f"ticket : {', '.join(verdict.get('valeurs_test') or []) or '?'} ; code : "
+                             f"{', '.join(verdict.get('valeurs_code') or []) or '?'}",
+                    "preuve": f"{verdict['ticket']} — « {(verdict.get('critere') or '')[:300]} » ; {motif}",
+                    "certitude": "prouvé", "correction": "mettre le ticket à jour, ou corriger le code si le "
+                                                         "comportement validé n'est pas celui voulu"})
+            print(f"[LOT {label}] ↔ Réaligné sur le comportement de la version validée : {change['proposition']}"
+                  + (f" — écart avec {verdict['ticket']} signalé au rapport" if change.get("ecart_ticket")
+                     and verdict.get("ticket") else ""))
+            continue
+        if change["type"] == "erreur_attendue":
+            # Attendu réaligné sur une erreur : refusé, le scénario d'origine reste actif ; à corriger au rapport
+            lot.setdefault("correction", {}).setdefault("constats", []).append({
+                "type": "a_corriger", "detail": f"{change['titre']} : la correction attendait un écran ou un message "
+                                                f"d'erreur ; un prérequis manque dans la copie de test",
+                "fichier": change["fichier"], "effet": "attendu d'erreur refusé (version validée : le processus "
+                                                       "fonctionne chez le client)",
+                "certitude": "à vérifier", "correction": "créer le prérequis dans le scénario (Given) ou corriger le "
+                                                       "paramétrage de la copie"})
+            print(f"[LOT {label}] ⛔ Attendu réaligné sur une erreur refusé : {change['titre']} — prérequis à créer, "
+                  f"signalé au rapport.")
+            continue
         if change.get("applique"):
             # Ticket conforme au code : le test se trompait, réalignement appliqué avec le critère en preuve
             cucumber_decisions.record_agent_decision(
@@ -6358,6 +6393,12 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
         for cancelled, origin, ids in cucumber_tools.restore_unstarted_duplicates(state):
             print(f"[CUCUMBER] Lot {cancelled} annulé : {', '.join(ids)} déjà traité(s) au lot {origin} (terminé, pas "
                   f"encore livré).")
+        # Version validée : les scénarios rouges du dernier run complet sont corrigés AVANT tout nouveau spécifique
+        stabilisation = cucumber_import.stabilisation_lots(client, state)
+        if stabilisation:
+            print(f"[CUCUMBER] Version validée : {len(stabilisation)} lot(s) « correction » du run complet n° "
+                  f"{stabilisation[0]['import']} placés avant les nouveaux spécifiques ("
+                  f"{sum(len(lot['corrections']) for lot in stabilisation)} scénario(s) rouge(s)).")
         queued = {i: lot["numero"] for lot in cucumber_tools.pending_lots(state) for i in lot["ids"]}
         done = {i: n for i, n in cucumber_tools.recently_done(state).items() if i not in queued}
         if args.specifics:

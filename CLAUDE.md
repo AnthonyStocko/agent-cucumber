@@ -179,3 +179,27 @@ attente d'un tiers (fin d'un paramétrage).
   le « | » : empreinte vide avant le 9 décembre). Cas d'origine : échange d'édition créé dans la source après la
   copie, utilisé par une règle déjà copiée → ~20 scénarios rouges sans invalidation.
 - **IHM** : une copie périmée que l'agent sait refaire ne bloque pas les étapes 4 et 5 (`states`, clé `auto`).
+
+## 9. Version validée : tests verts d'abord, le reste au rapport (décision du 9 décembre 2026)
+
+La version testée est en service chez le client et tous ses processus fonctionnent. Les 3 runs complets des 8 et
+9 décembre (canson, builds 742, 743, 751 : imports 76 à 78) gardaient 24-25 rouges pendant que les générations
+ajoutaient de nouveaux spécifiques. Une fois les tests validés sur cette version, ils seront adaptés aux nouvelles
+modifications : `CUCUMBER_VERSION_VALIDEE=0` rétablit alors l'arbitrage par le ticket Jira.
+
+- **Code qui fait foi** (`cucumber_decisions.validated_version`, `VALIDATED_RULE` donnée au correcteur par
+  `spec_code_rule`) : un échec est une erreur du test. Un réalignement sur le comportement observé est appliqué en
+  autonomie même si le ticket dit autre chose ou n'existe pas (plus de décision humaine ni de « défaut détecté »
+  gardé rouge) ; l'écart avec le ticket devient un constat `ecart_spec_code` (rapport, « Doutes »). Les réalignements
+  restés en attente sont pris par l'agent (`auto_resolve_pending`).
+- **Jamais un attendu d'erreur** (`asserts_error`) : un réalignement sur « ERROR », « aucun échange configuré »,
+  une exception est refusé (type `erreur_attendue`), le scénario d'origine reste actif et un constat `a_corriger`
+  part au rapport. Cas d'origine : lot 38, bon laser réaligné sur « … mais aucun échange configuré ».
+- **Corrections d'abord** (`cucumber_import.stabilisation_lots`) : tout complément commence par des lots
+  « correction » des scénarios rouges du dernier run complet, pas encore confiés à un lot de ce run.
+  `CUCUMBER_CORRECTIONS_DABORD=0` désactive.
+- **Rapport** : section « À corriger hors des tests » du bilan (`cucumber_bilan.to_fix`, constats `a_corriger`).
+- **Lot de correction jamais annulé comme doublon** (`restore_unstarted_duplicates`) : sans spécifique par
+  construction, il était exclu dès le complément suivant (lot 39, BL alloti, import 77).
+- **Pistes** (`cucumber_verify.KNOWN_FAILURES`) : « Some of the async foreach processes failed » (message réel
+  absent de la console) et « no preparation order to launch ».

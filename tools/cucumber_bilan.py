@@ -105,6 +105,17 @@ def doubts(state: dict) -> list:
             for c, origin in _constats(state) if c.get("type") in ("ecart_spec_code", "comportement_surprenant")]
 
 
+def to_fix(state: dict) -> list:
+    """
+    Version validée : ce que l'agent juge à corriger hors des tests (constats « a_corriger » : paramétrage absent de
+    la copie, environnement, attendu d'erreur refusé), avec la correction proposée. Les écarts ticket / code restent
+    dans « Doutes ».
+    """
+    return [{"detail": c["detail"], "fichier": c.get("fichier", ""), "correction": c.get("correction", ""),
+             "certitude": c.get("certitude", "à vérifier"), "preuve": c.get("preuve", ""), "origine": origin}
+            for c, origin in _constats(state) if c.get("type") == "a_corriger"]
+
+
 def disabled(state: dict) -> list:
     """Scénarios désactivés : cause, preuve, condition de réactivation."""
     return [{"scenario": f"{e['fichier']} / {e['titre']}", "cause": CAUSES[e["cause"]][0], "preuve": e.get("preuve", ""),
@@ -207,7 +218,8 @@ def build_bilan(client_name: str, analysis: dict, state: dict) -> dict:
              "verts": green, "echecs": failed, "regressions": comparison.get("regressions", []),
              "init_en_echec": analysis.get("init_en_echec") or {}, "non_analyse": analysis.get("non_analyse", ""),
              "lents": (analysis.get("durees") or {}).get("lents", []), "defauts": defects(state),
-             "corriges": fixed, "desactives": disabled(state), "doutes": doubts(state), "manuelles": manual,
+             "corriges": fixed, "desactives": disabled(state), "doutes": doubts(state), "a_corriger": to_fix(state),
+             "manuelles": manual,
              "a_prouver": analysis.get("a_prouver") or [], "diagnostics": analysis.get("diagnostics") or {},
              "decisions": cucumber_decisions.summary_lines(cucumber_decisions.load_decisions(client_name)),
              "decisions_en_attente": len(cucumber_decisions.pending(client_name)),
@@ -290,6 +302,11 @@ def bilan_markdown(bilan: dict, level: int = 2) -> str:
                   + (f" — {e['motif'][:200]}" if e.get("motif") else "")
                   + (f" — {', '.join(b for b in e.get('builds') or [] if b)}" if e.get("builds") else "")
                   + (f" (lancé par {e['par']})" if e.get("par") else "") for e in bilan.get("ecritures") or []]
+    fixes = bilan.get("a_corriger") or []
+    lines += ["", f"{section} À corriger hors des tests (version validée chez le client) : {len(fixes)}", ""]
+    lines += [f"- {f['detail']}" + (f" — {f['fichier']}" if f["fichier"] else "")
+              + (f" — correction : {f['correction']}" if f["correction"] else "") + f" ({f['certitude']}, "
+              f"{f['origine']})" + (f" — preuve : `{f['preuve']}`" if f["preuve"] else "") for f in fixes]
     lines += ["", f"{section} Défauts détectés dans le code spécifique ou le Studio : {len(bilan['defauts'])}", ""]
     for defect in bilan["defauts"]:
         lines += _defect_lines(defect)

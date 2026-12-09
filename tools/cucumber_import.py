@@ -1137,3 +1137,36 @@ def add_correction_lots(state: dict, analysis: dict, files=None) -> list:
                                                    "spec": proposal["spec"], "motifs": []} for s in scenarios]}})
     state["lots"] = state.get("lots", []) + new
     return new
+
+
+def latest_full_run(client_name: str, depth: int = 10) -> dict:
+    """Analyse du dernier import qui est un run complet ({} si aucun parmi les `depth` derniers)."""
+    numbers = sorted((int(i["numero"]) for i in load_index(client_name).get("imports") or []
+                      if str(i.get("numero", "")).isdigit()), reverse=True)
+    for numero in numbers[:depth]:
+        analysis = load_analysis(client_name, numero)
+        if analysis and full_run(analysis):
+            return analysis
+    return {}
+
+
+def stabilisation_lots(client_name: str, state: dict) -> list:
+    """
+    Version validée (CUCUMBER_VERSION_VALIDEE, défaut) : avant tout nouveau spécifique, lots « correction » des
+    scénarios de l'agent encore rouges au dernier run complet. Les 3 runs complets des 8-9 décembre (imports 76 à 78)
+    gardaient 24-25 échecs pendant que les générations ajoutaient de nouveaux spécifiques. Un scénario déjà confié à
+    un lot de correction de ce run (non exclu) n'est pas repris. CUCUMBER_CORRECTIONS_DABORD=0 désactive. Renvoie
+    les nouveaux lots (placés avant les lots de complément ajoutés ensuite).
+    """
+    from tools import cucumber_decisions
+    if not cucumber_decisions.validated_version() or os.getenv("CUCUMBER_CORRECTIONS_DABORD", "1").strip() == "0":
+        return []
+    analysis = latest_full_run(client_name)
+    if not analysis or analysis.get("non_analyse") or not analysis.get("propositions"):
+        return []
+    taken = {tag for lot in state.get("lots", []) if lot.get("type") == "correction"
+             and lot.get("import") == analysis["numero"] and lot.get("statut") != "exclu"
+             for tag in (lot.get("tags") or {})}
+    proposals = [{**p, "scenarios": [s for s in p["scenarios"] if s.get("tag") not in taken]}
+                 for p in analysis["propositions"]]
+    return add_correction_lots(state, {**analysis, "propositions": [p for p in proposals if p["scenarios"]]})
