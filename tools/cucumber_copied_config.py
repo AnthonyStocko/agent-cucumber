@@ -20,7 +20,9 @@ Déroulé :
 4. avant chaque run lancé par l'agent : restauration de la référence (pg_restore, journalisée), Jenkins libre
    (jenkins_tools.run_exclusive) ; après le démarrage, schéma du run lu dans la console : un autre schéma arrête
    le build (« le run n'utilise pas le schéma copié (schéma <N>) ») — RunGuard ;
-5. changement de version de l'application : référence invalidée, nouvelle copie demandée avant tout run ;
+5. changement de version de l'application ou de la base source (déploiements, données de paramétrage) : référence
+   invalidée ; l'agent refait lui-même la copie depuis la même source avant le run (recopie autonome,
+   autonomous_recopy ; CUCUMBER_COPIE_AUTO=0 : nouvelle copie demandée à l'étape 3) ;
 6. bilan de chaque run : mode, date de la référence, schéma vérifié, restauration faite (bilan_line).
 
 Garde-fous : lecture seule sur la base du client ; écriture seulement dans le schéma de test du profil, jamais
@@ -320,6 +322,80 @@ def invalidate(client_name: str, reason: str) -> bool:
     return True
 
 
+def auto_recopy_enabled() -> bool:
+    """Recopie autonome de la copie de référence (défaut) ; CUCUMBER_COPIE_AUTO=0 : demandée à l'étape 3."""
+    return os.getenv("CUCUMBER_COPIE_AUTO", "1").strip() != "0"
+
+
+def recopy_source(profile: dict) -> str:
+    """
+    Schéma source d'une recopie autonome : celui de la copie de référence actuelle ('' si l'agent ne peut pas la
+    refaire seul : option inactive, recopie autonome désactivée, schéma de test inconnu ou aucune copie antérieure —
+    le choix de la source reste alors à l'étape 3).
+    """
+    if not (auto_recopy_enabled() and active(profile) and test_schema(profile)):
+        return ""
+    return source_schema_of(reference(profile))
+
+
+def make_reference(client_name: str, source_schema: str, target_schema: str, profile: dict, log, busy,
+                   on_copied=None) -> dict:
+    """
+    Copie de la configuration du client (`source_schema`, base client en lecture seule) dans le schéma de test des
+    runs, instantané « référence », codes, branchements externes et empreinte de version de la copie enregistrés au
+    profil. `busy()` : builds Jenkins en cours (rien n'est fait s'il y en a) ; `on_copied()` : appelé après la copie,
+    avant le relevé des branchements. Renvoie l'entrée d'historique de db_restore ({ok, message, reference…}).
+    """
+    from tools import db_restore
+    entry = db_restore.restore_client_config(client_name, source_schema, target_schema, log, busy,
+                                             allowed_pool=test_schema(profile),
+                                             reference_dir=reference_dir(client_name))
+    if not (entry["ok"] and entry.get("reference")):
+        return entry
+    codes = {}
+    try:
+        codes = read_codes(target_schema, copy_query)
+    except Exception as e:  # noqa: BLE001 - codes non lus : la référence reste utilisable
+        log(f"⚠️ Codes de référence non lus dans la copie : {str(e)[:200]}")
+    if on_copied:
+        on_copied()
+    # Branchements de la copie vers les services externes du client (adresses de production), repris à l'étape 4
+    connections = external_connections(target_schema, copy_rows)
+    for line in connections_lines(connections):
+        log(f"⚠️ Branchement externe de la copie : {line}")
+    # Empreinte de version de la copie (copy_rows : valeurs entières, « | » compris) comparée à la source avant
+    # chaque run : la référence est invalidée si la source a changé
+    versions = version_signature(target_schema, copy_rows)
+    ref = record_reference(client_name, new_reference_entry(entry["source"], target_schema, app_version(profile),
+                                                             entry["reference"], codes, entry.get("sauvegarde", ""),
+                                                             connections, versions))
+    log(f"Copie de référence : {ref['dump']} (version {ref['version'] or 'non déterminée'}) ; "
+        + ", ".join(f"{k} {v.get('total', 0)}" for k, v in codes.items()) + ".")
+    return entry
+
+
+def autonomous_recopy(client_name: str, profile: dict, reason: str, log=print, make=None) -> str:
+    """
+    Recopie faite par l'agent, sans validation humaine, quand la copie de référence n'est plus utilisable (`reason`) :
+    même source, schéma de test du profil. '' si la nouvelle référence est enregistrée ; sinon le motif.
+    """
+    source, schema = recopy_source(profile), test_schema(profile)
+    if not source:
+        return f"{reason} (recopie autonome impossible : aucune source de copie connue, à faire à l'étape 3)"
+    from agent_socle import jenkins_tools
+
+    def busy() -> list:
+        return jenkins_tools.busy_builds(jenkins_tools.exclusive_jobs(profile.get("run_job", "")))
+
+    why = reason.split(" : nouvelle copie à faire")[0]
+    log(f"🔁 Recopie autonome de la configuration du client ({why}) : schéma {source} → {schema}.")
+    entry = (make or make_reference)(client_name, source, schema, profile, log, busy)
+    if entry.get("ok") and entry.get("reference"):
+        log(f"✅ Recopie autonome terminée : {entry.get('message', '')}")
+        return ""
+    return f"recopie autonome en échec ({entry.get('message', '') or 'sans message'}) — {reason}"
+
+
 def invalidate_on_version_change(client_name: str, profile: dict) -> str:
     """Version de l'application différente de celle de la référence : référence invalidée ; renvoie la raison."""
     ref = reference(profile)
@@ -585,11 +661,33 @@ class RunGuard:
             from tools import cucumber_profile
             self.profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(self.client))
         problem = reference_problem(self.profile)
+        recopied = False
         if problem:
-            # Version de l'application changée : référence invalidée (nouvelle copie demandée avant tout run)
+            # Version de l'application changée : référence invalidée
             invalidate_on_version_change(self.client, self.profile)
+            if recopy_source(self.profile):
+                # Recopie autonome depuis la même source (Jenkins libre) : la nouvelle copie est la référence du run
+                failed = autonomous_recopy(self.client, self.profile, problem,
+                                           lambda m: self.log(f"[CONFIG COPIÉE] {m}"))
+                from tools import cucumber_profile
+                self.profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(self.client))
+                self.ref = reference(self.profile)
+                self.info.update(reference=self.ref.get("date", ""), recopie_autonome=problem)
+                problem = failed or reference_problem(self.profile)
+                recopied = not problem
+        if problem:
             self.log(f"[CONFIG COPIÉE] ⛔ Run non lancé : {problem}.")
             return f"mode configuration copiée : {problem}"
+        if recopied:
+            self.info.update(restauration=True, restauration_date=self.ref.get("date", ""))
+            self.log(f"[CONFIG COPIÉE] Copie du {self.ref.get('date', '?')[:16]} refaite à l'instant dans "
+                     f"{self.schema} : aucune restauration avant le run.")
+            if self.on_ready:
+                try:
+                    self.on_ready()
+                except Exception as e:  # noqa: BLE001 - relevé d'avant run impossible : signalé par la preuve
+                    self.log(f"[CONFIG COPIÉE] ⚠️ Relevé avant le run impossible : {str(e)[:200]}")
+            return ""
         if not self.restore_reference:
             self.info["sans_restauration"] = True
             self.log(f"[CONFIG COPIÉE] Run SANS restauration de la copie de référence (preuve du nettoyage : données "
@@ -751,6 +849,10 @@ VERSION_TABLES = (
     ("écouteurs Studio", "kis_custom_listener_version", "created_date"),
     ("événements Studio", "kis_custom_event_version", "created_date"),
     ("règles métier", "kis_business_rule_version", "created_date"),
+    # Données de paramétrage sans table de version (colonne None : nombre de lignes) : un échange d'édition créé dans
+    # la source après la copie (règle qui l'utilise déjà copiée) fait échouer les runs sans changer aucune version
+    ("échanges d'édition", "ref_report_exchange", None),
+    ("documents d'édition", "ref_report_doc", None),
 )
 SOURCE_CHECK_TTL_S = 600
 _SOURCE_CHECKS = {}
@@ -760,8 +862,9 @@ def version_signature(schema: str, query) -> dict:
     """{libellé: "nombre|date la plus récente"} des tables de version ; table absente ou illisible : ignorée."""
     out = {}
     for label, table, column in VERSION_TABLES:
+        latest = f"coalesce(max({column})::text, '')" if column else "''"
         try:
-            rows = query(f"SELECT count(*) || '|' || coalesce(max({column})::text, '') AS code FROM {table}", schema)
+            rows = query(f"SELECT count(*) || '|' || {latest} AS code FROM {table}", schema)
         except Exception:  # noqa: BLE001 - table absente dans cette version
             continue
         if rows and "|" in str(rows[0].get("code", "")):
@@ -775,7 +878,9 @@ def _latest(value: str) -> str:
 
 def _shown(value: str) -> str:
     count, _, latest = str(value or "").partition("|")
-    return f"{count} version(s)" + (f", dernière le {latest[:16]}" if latest else "")
+    if not latest:
+        return f"{count} ligne(s)"
+    return f"{count} version(s), dernière le {latest[:16]}"
 
 
 def version_gap(stored: dict, current: dict, reference_date: str) -> list:

@@ -95,8 +95,9 @@ def states(project: dict, records: dict, copied: dict = None) -> list:
     États des 5 étapes : [{numero, cle, titre, etat, resultat, optionnelle, detail}]. `project` : état de
     l'étape 1 (project_step) ; `records` : etat.json « simple ». Une étape obligatoire non OK bloque les étapes
     obligatoires suivantes ; l'étape optionnelle est bloquée seulement si l'étape 1 ou 2 n'est pas OK. `copied` :
-    {"actif", "probleme"} du mode configuration copiée — actif, l'étape 3 est obligatoire et n'est OK qu'avec une
-    copie de référence valide (sinon « à faire », avec la raison).
+    {"actif", "probleme", "auto"} du mode configuration copiée — actif, l'étape 3 est obligatoire et n'est OK qu'avec
+    une copie de référence valide (sinon « à faire », avec la raison) ; `auto` : copie périmée que l'agent refait seul
+    avant le prochain run (recopie autonome) — l'étape garde son état, la raison est affichée.
     """
     from tools.cucumber_repo_setup import branch_version_line, version_line as line_of
     copied_mode = bool((copied or {}).get("actif"))
@@ -121,7 +122,11 @@ def states(project: dict, records: dict, copied: dict = None) -> list:
             status, result = "a_faire", f"Version changée ({stale}) : relancez l'étape."
             record = {**record, "detail": {k: v for k, v in (record.get("detail") or {}).items() if k != "plan"}}
         if key == "base" and copied_mode and (copied or {}).get("probleme") and status != "en_cours":
-            status, result = "a_faire", f"Configuration copiée : {copied['probleme']}."
+            if copied.get("auto") and status == "ok":
+                result = (f"Copie à refaire ({copied['probleme']}) : l'agent la refait seul, depuis la même source, "
+                          f"avant le prochain run.")
+            else:
+                status, result = "a_faire", f"Configuration copiée : {copied['probleme']}."
         if not previous_ok:
             status = "bloquee"
             result = "Se débloque quand l'étape précédente est OK."
