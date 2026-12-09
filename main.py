@@ -2285,10 +2285,13 @@ def check_cucumber_lot(client: str, label: str, worktree: str, base: str, cucumb
     errors += business_rules_errors(own_profile, worktree, files)
     # Leçons du client : contrôles déterministes (0 token)
     # (sauf dans les scénarios vérifiés verts : figés par le contrôle suivant, une leçon ne peut pas les réécrire)
+    # Un scénario vert à sa vérification mais en échec au dernier run complet n'est plus vert : corrigeable
+    full_run = cucumber_simple.last_full_run(client)
     errors += cucumber_lessons.check_files(worktree, files, cucumber_lessons.load(client),
-                                           cucumber_a_revoir.green_ranges(worktree, cucumber_tools.load_state(client)))
+                                           cucumber_a_revoir.green_ranges(worktree, cucumber_tools.load_state(client),
+                                                                          full_run))
     # Un test vérifié vert n'est jamais réécrit (empreinte figée à sa vérification)
-    errors += cucumber_a_revoir.check_green(worktree, cucumber_tools.load_state(client))
+    errors += cucumber_a_revoir.check_green(worktree, cucumber_tools.load_state(client), full_run)
     # Valeurs des arguments du job Jenkins (ADDITIONAL_ARGLINE : adresses des services de test, identifiants) :
     # jamais écrites dans un fichier du client (dépôts publics), lues à l'exécution par les propriétés système
     load_job_values(client, own_profile)

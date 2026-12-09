@@ -188,6 +188,23 @@ def test_green_scenario_is_frozen(repo):
     assert "retiré" in ar.check_green(repo, state)[0]
 
 
+def test_green_scenario_failing_at_a_later_full_run_can_be_corrected(repo):
+    """Vert à sa vérification (build 623), en échec au run complet 740 : sa correction n'est pas annulée."""
+    feature = 'Feature: F\n  Scenario: S\n    Given stock en "FAT.1"\n'
+    write(os.path.join(repo, "a.feature"), feature)
+    scenarios = {"@t": {"id": "a.feature::S", "statut": "pertinent", "build": "https://j/job/X/623/"}}
+    ar.record_green(repo, scenarios)
+    state = {"lots": [{"execution": {"scenarios": scenarios}}]}
+    write(os.path.join(repo, "a.feature"), feature.replace("FAT.1", "ALS.1"))
+    failing = {"build": 740, "resultats": {"a.feature::S": {"statut": "echoue", "message": "manquant"}}}
+    assert ar.check_green(repo, state, failing) == []
+    assert ar.green_ranges(repo, state, failing) == {}               # les leçons s'y appliquent de nouveau
+    # Run complet plus ancien que la vérification, ou scénario vert au run complet : toujours figé
+    assert ar.check_green(repo, state, {**failing, "build": 600})
+    assert ar.check_green(repo, state, {"build": 740, "resultats": {"a.feature::S": {"statut": "passe"}}})
+    assert ar.check_green(repo, state)
+
+
 # --- Coût -------------------------------------------------------------------------------------------------------
 
 def test_lot_budget_stops_the_lot_and_cost_is_cumulated_per_specific(client, monkeypatch, capsys):
