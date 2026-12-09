@@ -662,15 +662,35 @@ def record_green(worktree: str, scenarios: dict) -> int:
     return count
 
 
-def green_ranges(worktree: str, state: dict) -> dict:
+def _build_no(value) -> int:
+    match = re.search(r"(\d+)/?$", str(value or ""))
+    return int(match.group(1)) if match else 0
+
+
+def no_longer_green(item: dict, full_run: dict) -> bool:
+    """
+    Scénario vérifié vert par son lot mais en échec au dernier run complet (`full_run`, cucumber_simple.last_full_run),
+    plus récent que sa vérification : il n'est plus vert, sa correction est permise (ex. réserve changée après une
+    règle de réapprovisionnement du client) et ne doit pas être annulée au nom de la règle des tests verts.
+    """
+    if not full_run or _build_no(item.get("build")) >= int(full_run.get("build") or 0):
+        return False
+    rel, _, title = str(item.get("id", "")).partition("::")
+    return any(r.get("statut") == "echoue" and k.partition("::")[0] == rel
+               and _title_key(k.partition("::")[2]) == _title_key(title)
+               for k, r in (full_run.get("resultats") or {}).items())
+
+
+def green_ranges(worktree: str, state: dict, full_run: dict = None) -> dict:
     """
     {fichier: [(première, dernière ligne)]} (numérotées depuis 1, tags et commentaires au-dessus compris) des
     scénarios vérifiés verts : check_green les interdit de réécriture, les autres contrôles ne les visent donc pas.
+    Un scénario en échec au dernier run complet (no_longer_green) n'en fait plus partie.
     """
     titles = {}
     for lot in (state or {}).get("lots") or []:
         for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
-            if item.get("statut") == "pertinent" and item.get("empreinte_verte"):
+            if item.get("statut") == "pertinent" and item.get("empreinte_verte")                     and not no_longer_green(item, full_run):
                 rel, _, title = str(item.get("id", "")).partition("::")
                 if title:
                     titles.setdefault(rel, set()).add(_title_key(title))
@@ -685,13 +705,16 @@ def green_ranges(worktree: str, state: dict) -> dict:
     return ranges
 
 
-def check_green(worktree: str, state: dict) -> list:
-    """Erreurs : scénario vérifié vert (empreinte connue) modifié ou retiré depuis — interdit."""
+def check_green(worktree: str, state: dict, full_run: dict = None) -> list:
+    """
+    Erreurs : scénario vérifié vert (empreinte connue) modifié ou retiré depuis — interdit. Sauf s'il échoue au dernier
+    run complet, plus récent que sa vérification (no_longer_green) : il n'est plus vert, le corriger est permis.
+    """
     errors = []
     for lot in (state or {}).get("lots") or []:
         for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
             expected = item.get("empreinte_verte")
-            if item.get("statut") != "pertinent" or not expected:
+            if item.get("statut") != "pertinent" or not expected or no_longer_green(item, full_run):
                 continue
             rel, _, title = item["id"].partition("::")
             path = os.path.join(worktree, *rel.split("/"))

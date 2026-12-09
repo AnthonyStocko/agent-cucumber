@@ -25,9 +25,14 @@ def enabled() -> bool:
 
 
 def _features(worktree: str) -> dict:
-    """{feature: texte} des features du worktree (suivies ou nouvelles, hors ignorées)."""
+    """
+    {feature: texte} des features du worktree (suivies ou nouvelles, hors ignorées et hors sorties de compilation
+    `target/` : copie Maven de chaque feature, qui en doublerait tous les codes).
+    """
     out = {}
     for rel in _git(worktree, "ls-files", "-co", "--exclude-standard", "--", "*.feature").stdout.splitlines():
+        if "target" in rel.split("/")[:-1]:
+            continue
         out[rel] = _read_text_file(os.path.join(worktree, *rel.split("/")))
     return out
 

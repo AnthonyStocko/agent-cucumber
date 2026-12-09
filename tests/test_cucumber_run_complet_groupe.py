@@ -60,6 +60,15 @@ def test_new_feature_reusing_a_code_of_another_feature_is_a_lot_error(base):
     assert "SPEC-100" not in errors[0]                # clé de ticket en tag : partagée
 
 
+def test_maven_copies_under_target_are_not_other_features(base):
+    """La copie Maven target/test-classes d'une feature (non ignorée par git) n'en double pas les codes."""
+    repo = base["repo"]
+    text = "Feature: B\n  Scenario: B\n    Given l'OP \"OPB-001\"\n"
+    write(os.path.join(repo, B), text)
+    write(os.path.join(repo, "target", "test-classes", "cucumber", "b.feature"), text)
+    assert iso.check_lot(repo, base["commit"], [B], [INIT]) == []
+
+
 def test_code_already_in_the_modified_feature_is_not_reported(base):
     repo = base["repo"]
     write(os.path.join(repo, B), "Feature: B\n  Scenario: B\n    Given l'OP \"OPA-001\"\n")
