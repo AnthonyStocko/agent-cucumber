@@ -174,15 +174,27 @@ def _proven_findings(fix: dict, scenarios: dict, server_log_check, kind: str, st
     return accepted, refused
 
 
+VALIDATED_WORKAROUND = (
+    "  ⚠️ VERSION VALIDÉE : ce processus fonctionne chez le client, la cause trouvée vient des DONNÉES du test. "
+    "Reprends en priorité les données du dernier run où ce scénario était vert (historique git de la feature, "
+    "emplacements, réserves, produits) ; une réserve d'une zone exclue du réapprovisionnement convient à un scénario "
+    "qui ne passe pas par un réapprovisionnement (déplacement, rangement, inventaire). Sinon, d'autres données réelles "
+    "de la copie prouvées en base. Attendus inchangés.")
+
+
 def workaround_lines(tag: str, entry: dict) -> list:
     """Consigne de la correction suivante pour un défaut du code client prouvé, pas encore contourné."""
+    if entry.get("version_validee"):
+        return [f"  ⚠️ CAUSE HORS TEST TROUVÉE : {entry.get('cause', '')[:400]}", VALIDATED_WORKAROUND]
     return [f"  ⚠️ DÉFAUT DU CODE DU CLIENT PROUVÉ : {entry.get('cause', '')}"
             + (f" — preuve : « {entry['preuve'][:300]} »" if entry.get("preuve") else "")
             + ". CONTOURNE CE DÉFAUT (règle 7, « contournement ») : même objectif métier, autres données réelles de "
               "la copie qui ne passent pas par la branche défectueuse (prouvées en base), attendus inchangés, ligne "
               "« # Contournement du défaut : … » au-dessus du scénario, champ « contournement » dans « corrections ». "
               "Aucun contournement ne garde l'objectif du scénario : ne modifie rien et redis-le dans « restantes » "
-              "(nature « defaut_code_prouve »)."]
+              "(nature « defaut_code_prouve »)."] + (
+        # Version validée (cucumber_decisions.validated_version, lu ici sans import : dépendance circulaire)
+        [VALIDATED_WORKAROUND] if os.getenv("CUCUMBER_VERSION_VALIDEE", "1").strip() != "0" else [])
 
 
 def deployment_findings(fix: dict, scenarios: dict) -> tuple:

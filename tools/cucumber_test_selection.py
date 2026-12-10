@@ -220,7 +220,8 @@ def select(schema: str, query, worktree: str = "", current_files: list = (), sit
                    or "aucun"})
     return {"site": site, "gs1": gs1, "reserves": reserves, "secteur": sector, "pickings": pickings, "um": codes,
             "transport": transport, "donneurs_ordres": [{"code": o[0], "statuts": o[1] if len(o) > 1 else ""} for o in owners],
-            "preuves": proofs, "schema": schema, "date": datetime.now().isoformat(timespec="seconds")}
+            "preuves": proofs, "schema": schema, "date": datetime.now().isoformat(timespec="seconds"),
+            "zones_exclues": list(excluded or ())}
 
 
 def transport_pairs(schema: str, query) -> list:
@@ -269,6 +270,13 @@ def prompt_block(selection: dict, copied: bool = False) -> str:
         lines.append(f"- Réserves VIDES du site {selection['site']} (mode NA, INOUT, libres : ni contenu, ni UM, ni "
                      f"implantation) — secteur de stockage « {selection['secteur'] or '?'} » : "
                      + ", ".join(f"{r['code']} (préparation {r['preparation'] or '?'})" for r in selection["reserves"]))
+    if selection.get("zones_exclues"):
+        # Lot 46 (9-10/12) : la règle, faite pour la préparation, a remplacé la réserve FAT d'un déplacement d'UM
+        # qui passait au vert par une réserve ALS sans destination de rangement
+        lines.append(f"- Zones exclues du réapprovisionnement ({', '.join(selection['zones_exclues'])}) : écartées "
+                     "ci-dessus pour un stock qui doit réapprovisionner un picking (campagne, préparation). Un "
+                     "scénario sans réapprovisionnement (déplacement, rangement, inventaire) peut partir d'une réserve "
+                     "de ces zones, et un emplacement avec lequel le scénario passait au vert est GARDÉ.")
     if selection["pickings"]:
         lines.append(f"- Picking fixe libre du site {selection['site']}, à implanter par le test pour SON produit : "
                      + ", ".join(p["code"] for p in selection["pickings"]))
