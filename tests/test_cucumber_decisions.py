@@ -57,6 +57,8 @@ def jira(monkeypatch):
     monkeypatch.setattr(arb, "_fetch_description", lambda key: tickets.get(key, ""))
     monkeypatch.delenv("CUCUMBER_SPEC_CODE_POLICY", raising=False)
     monkeypatch.setenv("CUCUMBER_AUTONOMY", "1")
+    # Arbitrage par le ticket : versions dont les modifications ne sont pas encore validées chez le client
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")
     return tickets
 
 
@@ -309,3 +311,52 @@ def test_realigned_comment_without_changed_expected_value_is_not_held(client, re
           .replace('Then le statut est "LIBRE"', 'Then le statut du contenant "C1" vaut "LIBRE"'))
     assert cd.held_changes(repo, before, CLIENT_TAG) == []
     assert 'vaut "LIBRE"' in _text(repo) and cd.PENDING_COMMENT not in _text(repo)
+
+
+def test_validated_version_realigns_without_human_decision_and_reports_the_ticket_gap(client, repo, jira,
+                                                                                         monkeypatch):
+    """Version en service chez le client : le comportement observé fait foi, même contre le ticket ; écart au rapport."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    jira["SPEC-1234"] = "Critères d'acceptation :\n- un contenant sans anomalie reste LIBRE après réception"
+    write(os.path.join(repo, REL), FEATURE)
+    before = ar.snapshot(repo, [REL])
+    _realign(repo)
+    held = cd.held_changes(repo, before, CLIENT_TAG)
+    assert [(h["type"], h["applique"], h["ecart_ticket"]) for h in held] == [("realignement", True, True)]
+    assert '"BLOQUE"' in _text(repo) and cd.PENDING_COMMENT not in _text(repo)
+    assert arb.DEFECT_COMMENT not in _text(repo)
+    # Sans ticket exploitable : appliqué aussi, jamais de décision humaine
+    jira["SPEC-1234"] = "Description sans critère"
+    write(os.path.join(repo, REL), FEATURE)
+    before = ar.snapshot(repo, [REL])
+    _realign(repo)
+    assert [h["applique"] for h in cd.held_changes(repo, before, CLIENT_TAG)] == [True]
+    assert "VERSION VALIDÉE" in cd.spec_code_rule() and "TECHNIQUES" in cd.spec_code_rule()
+
+
+def test_validated_version_never_realigns_on_an_error_screen(client, repo, jira, monkeypatch):
+    """Import 78 : « ... mais aucun échange configuré » (échange désactivé dans la copie) n'est pas un attendu."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    write(os.path.join(repo, REL), FEATURE)
+    before = ar.snapshot(repo, [REL])
+    write(os.path.join(repo, REL), FEATURE.replace(
+        f'  {CLIENT_TAG}\n  Scenario: Statut du contenant', f'  # Réaligné sur le code : ReportService.java\n'
+                                                             f'  {CLIENT_TAG}\n  Scenario: Statut du contenant')
+          .replace('Then le statut est "LIBRE"', 'Then le statut est "Edition mais aucun échange configuré"'))
+    held = cd.held_changes(repo, before, CLIENT_TAG)
+    assert [(h["type"], h["applique"]) for h in held] == [("erreur_attendue", False)]
+    assert '"LIBRE"' in _text(repo) and "aucun échange configuré" not in _text(repo)
+    assert cd.asserts_error(["Then ok"], ["Then ERROR"]) and not cd.asserts_error(["Then x"], ["Then refusé"])
+
+
+def test_validated_version_takes_pending_realignments_except_error_ones(client, repo, monkeypatch):
+    monkeypatch.setenv("CUCUMBER_AUTONOMY", "1")
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    write(os.path.join(repo, REL), FEATURE)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    block = ['  Scenario: Statut du contenant', '    Then le statut est "LIBRE"']
+    cd.propose(client, "realignement", "réalignement d'erreur", fichier=REL, titre="Statut du contenant",
+               scenario=f"{REL}::Statut du contenant", lot=1, avant=block,
+               apres=['  Scenario: Statut du contenant', '    Then le texte "ERROR" est affiché'])
+    assert cd.auto_resolve_pending(client, repo) == [] and len(cd.pending(client)) == 1

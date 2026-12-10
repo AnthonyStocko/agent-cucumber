@@ -1064,6 +1064,21 @@ KNOWN_FAILURES = (
      "ex. « a HU is required on destination location ») : la mise en place ne remplit pas cette condition. Corrige les "
      "données du test (emplacement, UM, statut, paramétrage lu dans la copie) pour la remplir, ou prends le chemin "
      "d'un test Standard qui fait la même opération ; cause « test », ni retrait ni désactivation"),
+    # Erreur d'un traitement asynchrone du serveur (validation du panier de campagne, mise en préparation) : le
+    # message réel n'est pas dans la console (« KisNotificationEvent@… »). Canson, imports 76 à 78 : 9 à 14 scénarios
+    # rouges trois runs de suite sans aucune piste, alors que la mise en préparation fonctionne chez le client
+    (re.compile(r"Some of the async foreach processes failed", re.I), "technique",
+     "un traitement asynchrone du serveur a échoué (validation du panier de campagne, mise en préparation) ; le "
+     "message réel n'est PAS dans la console (« KisNotificationEvent@… »). La version est validée chez le client : "
+     "c'est la mise en place du test qui ne remplit pas une condition. Lis le message dans les logs serveur du run "
+     "(fenêtre du step) ; sans eux, fais afficher par le step du projet le contenu des notifications en erreur "
+     "(message, entité) au run suivant. Causes déjà vues : réserve dans une zone exclue du réapprovisionnement, "
+     "stock ou emplacement non réapprovisionnable, échange ou document d'édition absent de la copie, OP sans ligne "
+     "lançable. Corrige les données ou le prérequis du test ; jamais l'attendu, ni retrait ni désactivation"),
+    (re.compile(r"no preparation order to launch", re.I), "technique",
+     "la campagne ne contient aucun OP lançable : les lignes de l'OP sont restées en manquant (stock absent, "
+     "réserve exclue du réapprovisionnement, statut administratif, implantation). Corrige le stock et l'emplacement "
+     "du test (données réelles de la copie, prouvées en base) pour que l'OP soit servi ; cause « test »"),
 )
 
 

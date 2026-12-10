@@ -64,7 +64,14 @@ def auto_resolve_pending(client_name: str, worktree: str, base: str = "", client
     done = []
     # Seules les décisions techniques (données de test) sont prises par l'agent ; un réalignement, une désactivation
     # ou un écart restent à l'humain
-    for decision in [d for d in pending(client_name) if d["type"] == "donnees"]:
+    # Version validée : un réalignement en attente est pris aussi (le comportement observé fait foi), sauf s'il
+    # attendait une erreur (prérequis absent de la copie : reste à corriger, jamais validé)
+    def _lines(value):
+        return value.splitlines() if isinstance(value, str) else list(value or [])
+
+    takes = ("donnees", "realignement") if validated_version() else ("donnees",)
+    for decision in [d for d in pending(client_name) if d["type"] in takes and not (
+            d["type"] == "realignement" and asserts_error(_lines(d.get("avant")), _lines(d.get("apres"))))]:
         resolved = resolve(client_name, decision["id"], "valider", AGENT_REASON, worktree, base, client_tag, "agent")
         if resolved:
             resolved["auto"] = True
@@ -78,6 +85,40 @@ def auto_resolve_pending(client_name: str, worktree: str, base: str = "", client
     return done
 
 
+def validated_version() -> bool:
+    """
+    Version validée (CUCUMBER_VERSION_VALIDEE=1, défaut) : la version testée est celle en service chez le client, tous
+    ses processus fonctionnent. Le comportement observé fait foi : un écart entre le test et le code est une erreur du
+    test, réalignée sans décision humaine, même quand le ticket Jira dit autre chose ou n'existe pas ; l'écart et tout
+    ce que l'agent juge à corriger hors du test vont au rapport, sans garder le scénario rouge. Exception : un attendu
+    réaligné sur un écran ou un message d'erreur (paramétrage absent de la copie) n'est jamais appliqué. 0 : arbitrage
+    par le ticket comme avant (versions avec des modifications pas encore validées).
+    """
+    return os.getenv("CUCUMBER_VERSION_VALIDEE", "1").strip() != "0"
+
+
+VALIDATED_RULE = (
+    "VERSION VALIDÉE : la version testée est en service chez le client et tous ses processus fonctionnent. Un échec "
+    "est donc une erreur du TEST (données, prérequis, paramétrage créé par le scénario, step, attendu), jamais un défaut "
+    "à laisser rouge : rends le scénario VERT sur le comportement réel. Un attendu qui contredit le code ou le ticket "
+    "se réaligne sur le comportement observé (« # Réaligné sur le code : <fichier> ») et l'écart va dans « constats » "
+    "(type « ecart_spec_code », il sera au rapport). N'aligne JAMAIS un attendu sur un écran ou un message d'erreur "
+    "(« ERROR », « aucun échange configuré », exception) : une erreur vient d'un prérequis absent de la copie de test "
+    "(échange désactivé, paramétrage, stock, zone exclue) — crée ce prérequis dans le scénario (Given, endpoint REST "
+    "du Standard) ou choisis d'autres données réelles ; si c'est impossible, décris-le dans « constats » avec la "
+    "correction à faire (il sera au rapport « À corriger »). « defaut_code_prouve » ne s'emploie que si le parcours "
+    "échoue avec une preuve d'exécution ET qu'aucun prérequis du test ne l'explique.")
+
+ERROR_MARKERS = re.compile(r"\bERROR\b|aucun échange configuré|\bException\b|\berreur\b", re.IGNORECASE)
+
+
+def asserts_error(before: list, after: list) -> bool:
+    """Le bloc réaligné attend un écran ou un message d'erreur absent du bloc d'origine (hors commentaires)."""
+    old = {line.strip() for line in before}
+    return any(ERROR_MARKERS.search(line) for line in after
+               if line.strip() and not line.strip().startswith("#") and line.strip() not in old)
+
+
 def spec_code_rule() -> str:
     """Règle donnée au correcteur (politique de qualité par défaut, CUCUMBER_SPEC_CODE_POLICY=jira)."""
     rule = ("Corrections TECHNIQUES (fichier, colonne, champ non mappé, brouillon, longueur, step, tag, runner) : "
@@ -87,6 +128,9 @@ def spec_code_rule() -> str:
             "code → appliqué ; ticket conforme au test → défaut détecté, le scénario d'origine reste en échec ; pas de "
             "critère exploitable → décision humaine. Ne désactive jamais un scénario : seule une cause hors test "
             "PROUVÉE le désactive, et ce n'est pas à toi de le faire.")
+    if validated_version():
+        return (VALIDATED_RULE + " Corrections TECHNIQUES : applique-les sans attendre de décision. Ne désactive "
+                                 "jamais un scénario.")
     if cucumber_arbitrage.policy() == "decision":
         rule += " (CUCUMBER_SPEC_CODE_POLICY=decision : tout réalignement est soumis à une décision humaine.)"
     return rule
@@ -229,6 +273,18 @@ def held_changes(worktree: str, before: dict, client_tag: str = "", arbiter=None
             entry = {"type": kind, "fichier": rel, "titre": scenario["titre"], "avant": block, "apres": new_block,
                      "proposition": f"{rel} / {scenario['titre']} : {proposal}", "applique": applied,
                      "code": reference, "arbitrage": verdict}
+            if kind == "realignement" and validated_version() and autonomous() and not applied:
+                if asserts_error(block, new_block):
+                    # Attendu réaligné sur une erreur : prérequis absent de la copie, jamais un comportement validé
+                    entry["type"] = "erreur_attendue"
+                    _replace_block(worktree, rel, scenario["titre"], block)
+                    held.append(entry)
+                    continue
+                # Version validée : le comportement observé fait foi, l'écart avec le ticket va au rapport
+                entry["applique"] = True
+                entry["ecart_ticket"] = verdict.get("verdict") == "test" or bool(verdict.get("motif"))
+                held.append(entry)
+                continue
             if verdict.get("verdict") == "test":
                 entry["type"] = "defaut"
                 _replace_block(worktree, rel, scenario["titre"], cucumber_arbitrage.defect_block(block, verdict))

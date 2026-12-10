@@ -3507,7 +3507,9 @@ def restore_unstarted_duplicates(state: dict) -> list:
     by_number = {lot["numero"]: lot for lot in state.get("lots", [])}
     restored = []
     for lot in state.get("lots", []):
-        if not lot.get("complement") or not _unstarted(lot):
+        # Lot de correction : sans spécifique par construction (`spec_correction`), jamais un doublon (import 77 :
+        # le lot 39, correction du BL alloti, était annulé avant d'avoir commencé)
+        if not lot.get("complement") or not _unstarted(lot) or lot.get("type") == "correction" or not lot.get("ids"):
             continue
         for origin in by_number.values():
             if origin.get("statut") != "termine" or not origin.get("fin") or origin["fin"] <= since \
@@ -3711,7 +3713,8 @@ CONSTAT_TYPES = {"donnee_introuvable": "donnée introuvable",
                  "defaut_code": "défaut du code spécifique ou du Studio",
                  "comportement_surprenant": "comportement surprenant du code fourni",
                  "tautologique": "scénario tautologique écarté",
-                 "defaut_agent": "défaut de l'agent (contrôle, leçon, prompt, données de travail)"}
+                 "defaut_agent": "défaut de l'agent (contrôle, leçon, prompt, données de travail)",
+                 "a_corriger": "à corriger hors des tests (paramétrage de la copie, environnement, ticket)"}
 # Défauts et doutes sur le code fourni (bilan après import) ; leur certitude : « prouvé » exige une preuve citée
 DOUBT_TYPES = ("ecart_spec_code", "defaut_code", "comportement_surprenant", "defaut_agent")
 CERTAINTIES = ("prouvé", "probable", "à vérifier")
