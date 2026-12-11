@@ -681,6 +681,25 @@ def no_longer_green(item: dict, full_run: dict) -> bool:
                for k, r in (full_run.get("resultats") or {}).items())
 
 
+def latest_verifications(state: dict) -> list:
+    """
+    Dernière vérification de chaque scénario, tous lots confondus (build le plus récent, à défaut le lot le plus
+    récent). Un scénario corrigé puis revérifié par un lot de correction porte l'empreinte de ce dernier lot : celle
+    d'un lot plus ancien est périmée et ne doit plus bloquer la correction vérifiée (ni la protéger).
+    """
+    latest = {}
+    for index, lot in enumerate((state or {}).get("lots") or []):
+        for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
+            rel, _, title = str(item.get("id", "")).partition("::")
+            if not title:
+                continue
+            key = f"{rel}::{_title_key(title)}"
+            rank = (_build_no(item.get("build")), index)
+            if key not in latest or rank >= latest[key][0]:
+                latest[key] = (rank, item)
+    return [item for _, item in latest.values()]
+
+
 def green_ranges(worktree: str, state: dict, full_run: dict = None) -> dict:
     """
     {fichier: [(première, dernière ligne)]} (numérotées depuis 1, tags et commentaires au-dessus compris) des
@@ -688,12 +707,10 @@ def green_ranges(worktree: str, state: dict, full_run: dict = None) -> dict:
     Un scénario en échec au dernier run complet (no_longer_green) n'en fait plus partie.
     """
     titles = {}
-    for lot in (state or {}).get("lots") or []:
-        for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
-            if item.get("statut") == "pertinent" and item.get("empreinte_verte")                     and not no_longer_green(item, full_run):
-                rel, _, title = str(item.get("id", "")).partition("::")
-                if title:
-                    titles.setdefault(rel, set()).add(_title_key(title))
+    for item in latest_verifications(state):
+        if item.get("statut") == "pertinent" and item.get("empreinte_verte") and not no_longer_green(item, full_run):
+            rel, _, title = str(item.get("id", "")).partition("::")
+            titles.setdefault(rel, set()).add(_title_key(title))
     ranges = {}
     for rel, keys in titles.items():
         path = os.path.join(worktree, *rel.split("/"))
@@ -711,18 +728,19 @@ def check_green(worktree: str, state: dict, full_run: dict = None) -> list:
     run complet, plus récent que sa vérification (no_longer_green) : il n'est plus vert, le corriger est permis.
     """
     errors = []
-    for lot in (state or {}).get("lots") or []:
-        for item in ((lot.get("execution") or {}).get("scenarios") or {}).values():
-            expected = item.get("empreinte_verte")
-            if item.get("statut") != "pertinent" or not expected or no_longer_green(item, full_run):
-                continue
-            rel, _, title = item["id"].partition("::")
-            path = os.path.join(worktree, *rel.split("/"))
-            now = green_signature(_read_text_file(path), title) if os.path.exists(path) else ""
-            if now != expected:
-                build = item.get("build") or "build vert"
-                errors.append(f"{rel} / {title} : scénario vérifié vert ({build}) "
-                              + ("retiré" if not now else "modifié")
-                              + " — interdit : un test vert n'est jamais réécrit (nouvelle génération confirmée "
-                                "seulement) ; rétablis-le à l'identique")
+    # Dernière vérification de chaque scénario : l'empreinte d'un lot plus ancien, dépassée par une correction
+    # revérifiée depuis (lot de correction), ne compte plus
+    for item in latest_verifications(state):
+        expected = item.get("empreinte_verte")
+        if item.get("statut") != "pertinent" or not expected or no_longer_green(item, full_run):
+            continue
+        rel, _, title = item["id"].partition("::")
+        path = os.path.join(worktree, *rel.split("/"))
+        now = green_signature(_read_text_file(path), title) if os.path.exists(path) else ""
+        if now != expected:
+            build = item.get("build") or "build vert"
+            errors.append(f"{rel} / {title} : scénario vérifié vert ({build}) "
+                          + ("retiré" if not now else "modifié")
+                          + " — interdit : un test vert n'est jamais réécrit (nouvelle génération confirmée "
+                            "seulement) ; rétablis-le à l'identique")
     return errors

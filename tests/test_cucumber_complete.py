@@ -208,3 +208,26 @@ def test_an_unstarted_correction_lot_is_never_cancelled_as_a_duplicate():
     ct.restore_unstarted_duplicates(state)
     lot = next(l for l in state["lots"] if l["numero"] == 39)
     assert lot["statut"] == "a_faire" and "annule" not in lot
+
+
+def test_explicit_test_branch_replaces_the_branch_of_a_resumed_generation():
+    """Génération faite sur v1.5, branche v1.9 choisie ensuite : la reprise ou le complément part de v1.9."""
+    state = {"base": "origin/v1.5"}
+    assert ct.switch_base(state, "origin/v1.9", explicit=True) == "origin/v1.5"
+    assert state["base"] == "origin/v1.9" and state["bases_precedentes"] == ["origin/v1.5"]
+    assert ct.switch_base(state, "origin/v1.9", explicit=True) == ""          # déjà sur la branche
+    # Valeur par défaut de l'option (non choisie) : la branche de la génération est gardée
+    kept = {"base": "origin/v1.5"}
+    assert ct.switch_base(kept, "origin/integration", explicit=False) == "" and kept["base"] == "origin/v1.5"
+    assert ct.switch_base({}, "origin/v1.9", explicit=True) == ""
+
+
+def test_explicit_option_distinguishes_a_chosen_value_from_the_default():
+    assert ct.explicit_option("--cucumber-base-branch", ["--step", "x", "--cucumber-base-branch", "v1.9"])
+    assert ct.explicit_option("--cucumber-base-branch", ["--cucumber-base-branch=v1.9"])
+    assert not ct.explicit_option("--cucumber-base-branch", ["--step", "x", "--cucumber-base-branch-x", "y"])
+
+
+def test_explicit_option_reads_the_command_line_by_default(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["main.py", "--cucumber-base-branch", "v1.9"])
+    assert ct.explicit_option("--cucumber-base-branch") and not ct.explicit_option("--specifics")

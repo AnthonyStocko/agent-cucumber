@@ -205,6 +205,30 @@ def test_green_scenario_failing_at_a_later_full_run_can_be_corrected(repo):
     assert ar.check_green(repo, state)
 
 
+def test_green_fingerprint_of_an_older_lot_is_superseded_by_a_later_verified_correction(repo):
+    """
+    Vert au lot 12 (build 620), réaligné puis revérifié vert par un lot de correction (build 776) : seule l'empreinte
+    du build 776 compte. Celle du lot 12 ne bloque plus la correction vérifiée ; la nouvelle reste figée.
+    """
+    path = os.path.join(repo, "a.feature")
+    feature = 'Feature: F\n  Scenario: S\n    Then 2 étiquettes "PTS"\n'
+    write(path, feature)
+    old = {"@t": {"id": "a.feature::S", "statut": "pertinent", "build": "https://j/job/X/620/"}}
+    ar.record_green(repo, old)
+    write(path, feature.replace("2 étiquettes", "1 étiquette"))
+    new = {"@t": {"id": "a.feature::S", "statut": "pertinent", "build": "https://j/job/X/776/"}}
+    ar.record_green(repo, new)
+    state = {"lots": [{"execution": {"scenarios": old}}, {"execution": {"scenarios": new}}]}
+    assert ar.check_green(repo, state) == []
+    assert ar.green_ranges(repo, state) == {"a.feature": [(2, 3)]}
+    write(path, feature.replace("2 étiquettes", "3 étiquettes"))
+    errors = ar.check_green(repo, state)
+    assert len(errors) == 1 and "/776/" in errors[0]
+    # Dernière vérification en échec : le scénario n'est plus vert, ni figé ni contrôlé comme tel
+    new["@t"]["statut"] = "invalide"
+    assert ar.check_green(repo, state) == [] and ar.green_ranges(repo, state) == {}
+
+
 # --- Coût -------------------------------------------------------------------------------------------------------
 
 def test_lot_budget_stops_the_lot_and_cost_is_cumulated_per_specific(client, monkeypatch, capsys):
