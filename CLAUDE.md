@@ -203,3 +203,11 @@ modifications : `CUCUMBER_VERSION_VALIDEE=0` rétablit alors l'arbitrage par le 
   construction, il était exclu dès le complément suivant (lot 39, BL alloti, import 77).
 - **Pistes** (`cucumber_verify.KNOWN_FAILURES`) : « Some of the async foreach processes failed » (message réel
   absent de la console) et « no preparation order to launch ».
+- **Aucun lot ne bloque les autres** (10 décembre : 3 lancements arrêtés au lot 46, les 13 autres lots de correction
+  jamais lancés). En version validée : une cause hors test (environnement) déclenche d'abord une correction avec
+  d'autres données réelles, celles du dernier run vert en priorité (`cucumber_diagnostic.VALIDATED_WORKAROUND`) ;
+  un scénario ni désactivé ni objet d'un arrêt pour décision humaine (désactivation → constat `a_corriger`) ; un
+  blocage d'environnement prouvé va au rapport et la génération continue.
+- **Zones exclues du réapprovisionnement** (`cucumber_test_selection`) : écartées des réserves proposées, mais la
+  consigne précise qu'elles conviennent aux scénarios sans réapprovisionnement et qu'un emplacement d'un run vert
+  est gardé (lot 46 : réserve FAT d'un déplacement d'UM remplacée par une réserve ALS sans destination).

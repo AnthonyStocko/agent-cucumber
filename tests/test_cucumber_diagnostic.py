@@ -103,6 +103,7 @@ def test_failed_init_names_its_first_failing_step_and_cause(monkeypatch):
 
 
 def test_fix_loop_runs_diagnostic_once_and_accepts_verified_deployment(repo, main_module, monkeypatch):
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")   # ancien comportement (version non validée)
     write(os.path.join(repo, REL), FEATURE)
     write(os.path.join(repo, STEPS_REL), STEPS + "}\n")
     git(repo, "add", "-A")
@@ -265,6 +266,7 @@ def _fix_loop(repo, main_module, monkeypatch, claude, verify_lot, attempts="3"):
 
 def test_environment_cause_concluded_by_the_fix_is_disabled_with_its_proof(repo, main_module, monkeypatch):
     """« restantes » d'une cause hors test, avec constat « environnement » prouvé : désactivé, PROUVÉE, bilan."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")   # ancien comportement (version non validée)
     line = "Impossible de précoliser après avoir tenté toutes les URL [http://<hote>:80]"
     failing = {"id": f"{REL}::Bouton de reconditionnement", "statut": "invalide", "niveaux": {},
                "motif": "Unable to create a launching Campaign", "journal": f"log serveur : {line}", "sorties": []}
@@ -382,6 +384,7 @@ def test_new_proven_cause_under_the_same_message_keeps_the_scenario_analysed(rep
 
 def test_last_run_analysis_is_read_only_and_reaches_the_bilan(repo, main_module, monkeypatch, capsys):
     """Plafond atteint : le dernier run est analysé sans modification possible, son diagnostic va au bilan."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")   # ancien comportement (version non validée)
     _isolated_cache(monkeypatch, repo)
     line = "Impossible de précoliser après avoir tenté toutes les URL [http://<hote>:80]"
     failing = {"id": f"{REL}::Bouton de reconditionnement", "statut": "invalide", "niveaux": {},
@@ -471,6 +474,7 @@ def test_proven_and_fixed_cause_becomes_a_lesson_and_its_return_is_an_agent_erro
 
 
 def test_proven_environment_blocker_stops_the_lot_without_new_run(repo, main_module, monkeypatch, capsys):
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")   # ancien comportement (version non validée)
     _isolated_cache(monkeypatch, repo)
     line = "Impossible de précoliser après avoir tenté toutes les URL [http://<hote>:80]"
     failing = {"id": f"{REL}::Bouton de reconditionnement", "statut": "invalide", "niveaux": {},
@@ -492,6 +496,34 @@ def test_proven_environment_blocker_stops_the_lot_without_new_run(repo, main_mod
     out = capsys.readouterr().out
     assert len(runs) == 1 and len(calls) == 1 and "Blocage d'environnement prouvé : arrêt du lot" in out
     assert lot["blocage_environnement"][0]["action"] == "brancher le précolisage de test"
+
+
+def test_validated_version_tries_other_data_before_concluding_to_an_environment_blocker(repo, main_module,
+                                                                                         monkeypatch, capsys):
+    """Lot 46 (9-10/12) : « No location found » pris pour un blocage, alors que le scénario passait avec d'autres
+    données. Version validée : une correction avec d'autres données est demandée, le lot n'est pas arrêté d'emblée."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    _isolated_cache(monkeypatch, repo)
+    line = "Impossible de précoliser après avoir tenté toutes les URL [http://<hote>:80]"
+    failing = {"id": f"{REL}::Bouton de reconditionnement", "statut": "invalide", "niveaux": {},
+               "motif": "Unable to create a launching Campaign", "journal": f"serveur : {line}", "sorties": []}
+    calls = []
+
+    def verify_lot(mode, worktree, base, build, files, scenarios, *rest):
+        return {"scenarios": {"@agent_clientx_1_1": dict(failing)}, "builds": []}
+
+    def claude(prompt, *args, **kwargs):
+        calls.append(prompt)
+        with open(os.path.join(repo, REL), "a", encoding="utf-8") as f:
+            f.write("    # correction %d\n" % len(calls))
+        return 0, json.dumps({"corrigees": 0, "restantes": [
+            {"tag": "@agent_clientx_1_1", "nature": "hors_test_prouvee", "cause": "précolisage injoignable",
+             "preuve": line, "reactivation": "brancher le précolisage de test"}]}), {}, False
+    lot, tag = _fix_loop(repo, main_module, monkeypatch, claude, verify_lot)
+    out = capsys.readouterr().out
+    assert "nouvel essai avec d'autres données réelles" in out
+    assert len(calls) >= 2 and "dernier run où ce scénario était vert" in calls[1]
+    assert lot["contournements"]["@agent_clientx_1_1"]["version_validee"] is True
 
 
 def test_lot_budget_stops_corrections(repo, main_module, monkeypatch, capsys):

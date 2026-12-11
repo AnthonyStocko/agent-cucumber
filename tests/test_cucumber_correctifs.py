@@ -43,6 +43,16 @@ def test_workaround_instruction_names_the_defect_and_the_rule():
     assert "CONTOURNE CE DÉFAUT" in lines[0] and "CONSOLIDATE sans zone" in lines[0] and "eq(null)" in lines[0]
 
 
+def test_validated_version_workaround_asks_for_the_data_of_the_last_green_run(monkeypatch):
+    """Lot 46 (9-10/12) : « No location found » depuis une réserve ALS, vert avant depuis une réserve FAT."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    lines = cd.workaround_lines("@a", {"cause": "No location found", "version_validee": True})
+    assert "CAUSE HORS TEST" in lines[0] and "dernier run où ce scénario était vert" in lines[1]
+    assert "dernier run où ce scénario était vert" in cd.workaround_lines("@a", {"cause": "x"})[-1]
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")
+    assert len(cd.workaround_lines("@a", {"cause": "x"})) == 1
+
+
 def test_non_workable_code_defect_is_disabled_with_its_proof():
     item = {"id": "f::s", "statut": "defaut_code", "preuve_verifiee": True, "motif": "Défaut du code client prouvé"}
     assert ar.cause_of(item) == "defaut_code"

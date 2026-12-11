@@ -286,6 +286,10 @@ def test_reserves_exclude_areas_of_default_replenishment_profile():
     reserve_sql = next(p["requete"] for p in selection["preuves"] if p["objet"] == "réserves vides")
     assert "NOT IN ('FAS', 'FAT')" in reserve_sql
     assert any("« 000 - Défaut » : zones exclues FAS, FAT" in p["resultat"] for p in selection["preuves"])
+    # Lot 46 (9-10/12) : l'exclusion vaut pour le réapprovisionnement, pas pour un déplacement qui passait au vert
+    block = ts.prompt_block(selection)
+    assert "Zones exclues du réapprovisionnement (FAS, FAT)" in block and "déplacement" in block
+    assert "passait au vert est GARDÉ" in block
     # Une ligne du profil sans filtre de zone accepte toutes les zones : rien n'est exclu
     lines.append(ts.NO_AREA)
     assert ts.excluded_reserve_areas("s", query) == ((), "")

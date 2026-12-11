@@ -225,6 +225,7 @@ def test_a_revoir_md_keeps_human_content_and_lists_defects_first(tmp_path):
 # --- Branchement dans main : arrêt au lieu de vider le lot ---------------------------------------------------------
 
 def test_verify_execution_lot_stops_and_keeps_scenarios(repo, main_module, monkeypatch):
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "0")   # ancien comportement (version non validée)
     monkeypatch.setenv("CUCUMBER_AUTONOMY", "0")
     write(os.path.join(repo, REL), FEATURE)
     failing = {"@agent_clientx_1_1": {"id": f"{REL}::Statut du contenant", "statut": "environnement",
@@ -239,6 +240,27 @@ def test_verify_execution_lot_stops_and_keeps_scenarios(repo, main_module, monke
                                      "sonnet", "K", "/run", lambda u: None,
                                      context={"conventions": {"client_tag": CLIENT_TAG}})
     assert lot["arret"] and lot["a_revoir"] == []
+    with open(os.path.join(repo, REL), encoding="utf-8") as f:
+        assert f.read() == FEATURE
+
+
+def test_validated_version_never_stops_nor_disables_and_reports_instead(repo, main_module, monkeypatch):
+    """Lot 46 (9-10/12) : 1 désactivation sur 1 scénario → arrêt, 13 lots de correction jamais lancés."""
+    monkeypatch.setenv("CUCUMBER_VERSION_VALIDEE", "1")
+    monkeypatch.setenv("CUCUMBER_AUTONOMY", "1")
+    write(os.path.join(repo, REL), FEATURE)
+    failing = {"@agent_clientx_1_1": {"id": f"{REL}::Statut du contenant", "statut": "environnement",
+                                      "motif": "Unable to find the custom field customString1", "niveaux": {},
+                                      "preuve_verifiee": True}}
+    monkeypatch.setattr(main_module.cucumber_verify, "verify_lot",
+                        lambda *a, **k: {"scenarios": dict(failing), "builds": []})
+    monkeypatch.setenv("CUCUMBER_VERIFY_FIX_ATTEMPTS", "0")
+    lot = {"numero": 1, "tags": {t: v["id"] for t, v in failing.items()}, "indicateurs": {"scenarios": []}}
+    main_module.verify_execution_lot(lot, [], "1/1", repo, "HEAD", [REL], [], "local", "", CLIENT, "", "", "", {},
+                                     "sonnet", "K", "/run", lambda u: None,
+                                     context={"conventions": {"client_tag": CLIENT_TAG}})
+    assert not lot.get("arret") and lot["a_revoir"] == []
+    assert [c["type"] for c in lot["correction"]["constats"]] == ["a_corriger"]
     with open(os.path.join(repo, REL), encoding="utf-8") as f:
         assert f.read() == FEATURE
 

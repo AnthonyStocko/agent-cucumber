@@ -1754,6 +1754,18 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
             {"constats": constats}, {t: v for t, v in result["scenarios"].items() if t in scope},
             lambda item, proof: server_log_contains(client, item, proof))
         for tag, update in environment.items():
+            known = workarounds.get(tag) or {}
+            if cucumber_decisions.validated_version() and not known.get("tente") \
+                    and known.get("statut") in (None, "a_faire"):
+                # Version validée : le processus fonctionne chez le client, une cause hors test vient d'abord des
+                # données du test (lot 46, 9-10/12 : réserve ALS sans destination de rangement, alors que les runs
+                # verts partaient d'une réserve FAT). Une correction avec d'autres données réelles est demandée.
+                workarounds[tag] = workaround[tag] = {
+                    "statut": "a_faire", "scenario": result["scenarios"][tag]["id"], "source": source,
+                    "cause": update["motif"], "preuve": "", "version_validee": True}
+                print(f"[LOT {label}] 🛠 {result['scenarios'][tag]['id']} : cause hors test ({update['motif'][:200]}) "
+                      f"— version validée : nouvel essai avec d'autres données réelles avant toute conclusion.")
+                continue
             result["scenarios"][tag].update(update)
             print(f"[LOT {label}] 🌐 {result['scenarios'][tag]['id']} : {update['motif']}")
             # Blocage d'environnement PROUVÉ : le lot s'arrête (ni correction ni run), la génération aussi
@@ -2081,6 +2093,29 @@ def verify_execution_lot(lot: dict, lot_specs: list, label: str, worktree: str, 
     autonomous = cucumber_decisions.autonomous()
     decision = cucumber_a_revoir.decide(judged, spec_of, autonomous=autonomous) if mode else {
         "desactiver": {}, "faibles": [], "bloquants": [], "arret": False, "motifs": [], "alertes": []}
+    if cucumber_decisions.validated_version():
+        # Version validée : ni désactivation ni arrêt de la génération (lot 46, 9-10/12 : 1 scénario sur 1 à
+        # désactiver → arrêt pour décision humaine, les 13 autres lots de correction jamais lancés). Le scénario
+        # reste actif ; ce que l'agent juge à corriger va au rapport, les lots suivants continuent.
+        # Seuil dépassé : decide ne désactive rien et demande l'arrêt ; les scénarios visés sont repris sans seuil
+        candidates = decision.get("desactiver") or (cucumber_a_revoir.decide(
+            judged, spec_of, max_pct=100, autonomous=autonomous).get("desactiver") or {} if decision.get("arret")
+            and mode else {})
+        for tag, cause in candidates.items():
+            item = result["scenarios"].get(tag) or {}
+            lot.setdefault("correction", {}).setdefault("constats", []).append({
+                "type": "a_corriger", "detail": f"{item.get('id', tag)} : resté rouge, cause hors test trouvée par "
+                                                f"l'agent ({cucumber_a_revoir.CAUSES.get(cause, (cause,))[0]})",
+                "fichier": item.get("id", "").split("::")[0], "preuve": (item.get("motif") or "")[:300],
+                "certitude": "à vérifier", "correction": "vérifier la cause, puis corriger les données du test ou le "
+                                                       "paramétrage de la copie (le processus fonctionne chez le "
+                                                       "client)"})
+            print(f"[LOT {label}] 📋 {item.get('id', tag)} : gardé actif (version validée), signalé au rapport « À "
+                  f"corriger » au lieu d'être désactivé.")
+        if decision.get("arret"):
+            print(f"[LOT {label}] ⏭ Version validée : pas d'arrêt pour décision humaine (" + " ; ".join(
+                decision.get("motifs") or []) + ") — les lots suivants continuent.")
+        decision = {**decision, "desactiver": {}, "arret": False, "motifs": []}
     located = cucumber_verify.tagged_scenarios(worktree, files, result["scenarios"])
     # D2 : chaque désactivation est proposée (désactivation provisoire, décision en attente) ; autonomie : décidée
     # par l'agent, enregistrée, à relire
@@ -6960,7 +6995,18 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
         if fixed_values["db_block"]:
             print(f"[LOT {label}] Base consultée : {db_summary(lot.get('base') or [])}.")
             print(f"[LOT {label}] Coût des recherches en base : {base_share['ligne']}.")
-        if lot.get("blocage_environnement"):
+        if lot.get("blocage_environnement") and cucumber_decisions.validated_version():
+            # Version validée : une cause hors test prouvée sur un scénario (après un essai avec d'autres données)
+            # va au rapport « À corriger » ; les autres lots continuent (l'init en échec, elle, arrête toujours)
+            for block in lot["blocage_environnement"]:
+                lot.setdefault("correction", {}).setdefault("constats", []).append({
+                    "type": "a_corriger", "detail": f"{block['scenario']} : blocage hors test prouvé",
+                    "fichier": block["scenario"].split("::")[0], "preuve": block["preuve"][:300],
+                    "certitude": "prouvé", "correction": block["action"]})
+                print(f"[LOT {label}] 📋 {block['scenario']} : blocage hors test signalé au rapport « À corriger » ; "
+                      f"la génération continue (version validée).")
+            cucumber_tools.save_state(client, state)
+        elif lot.get("blocage_environnement"):
             # Cause hors test PROUVÉE : l'environnement est commun à tous les lots, la génération s'arrête
             others = [other["numero"] for other in cucumber_tools.pending_lots(state)]
             print(f"[CUCUMBER] ⛔ Génération arrêtée : blocage d'environnement prouvé au lot {lot['numero']}"
