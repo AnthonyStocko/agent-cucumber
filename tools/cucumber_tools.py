@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unicodedata
 from collections import Counter
 from datetime import datetime
@@ -2441,6 +2442,25 @@ def save_tickets(client_name: str, tickets: list) -> None:
 def base_ref(cucumber_repo_dir: str, base_branch: str) -> str:
     """Branche de base du dépôt Cucumber client : origin/<base>, à défaut <base> locale ('' si aucune)."""
     return pick_ref(cucumber_repo_dir, (f"origin/{base_branch}", base_branch))
+
+
+def explicit_option(name: str, argv: list = None) -> bool:
+    """Option passée sur la ligne de commande (« --x v » ou « --x=v »), et non sa valeur par défaut."""
+    return any(a == name or a.startswith(name + "=") for a in (sys.argv[1:] if argv is None else argv))
+
+
+def switch_base(state: dict, base: str, explicit: bool) -> str:
+    """
+    Branche des tests choisie explicitement pour une génération existante (reprise, complément) : `state["base"]`
+    remplacé par `base`. Renvoie l'ancienne branche si elle a changé, sinon ''. Sans choix explicite (valeur par
+    défaut de l'option), la branche de la génération est gardée.
+    """
+    previous = state.get("base") or ""
+    if not (explicit and base and previous and previous != base):
+        return ""
+    state["base"] = base
+    state.setdefault("bases_precedentes", []).append(previous)
+    return previous
 
 
 def prepare_worktree(cucumber_repo_dir: str, client_name: str, base: str, reset: bool) -> str:

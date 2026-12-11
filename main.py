@@ -6520,6 +6520,12 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
         for spec_id in lot["ids"]:
             for reason in (anticipation.get("a_risque") or {}).get(spec_id, [])[:3]:
                 print(f"[ANTICIPATION] ⚠️ {spec_id} à risque avant génération : {reason}")
+    # Branche des tests choisie explicitement (IHM, --cucumber-base-branch) : elle remplace celle d'une génération
+    # reprise ou complétée, sinon le worktree resterait synchronisé sur l'ancienne branche (ex. v1.5 → v1.9)
+    switched = cucumber_tools.switch_base(state, base, cucumber_tools.explicit_option("--cucumber-base-branch"))
+    if switched:
+        print(f"[CUCUMBER] Branche des tests changée : {switched} → {base} (choix explicite ; vérification et "
+              f"livraison partent désormais de {base}).")
     try:
         worktree = cucumber_tools.prepare_worktree(cucumber_repo_dir, client, state["base"], reset=not (resume_state or complete_state or reprise_state))
     except RuntimeError as e:
