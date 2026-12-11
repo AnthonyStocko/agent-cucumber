@@ -124,6 +124,34 @@ def test_removed_lines_deleted_file_and_init_are_shared_changes(base):
     assert f"{INIT} (init du client)" in shared
 
 
+def test_modified_feature_and_agent_reports_are_not_shared_changes(base):
+    """
+    Feature corrigée (lignes retirées) : ses scénarios sont vérifiés par leur lot, les autres verts du fichier sont
+    figés ; rapports de l'agent (A_REVOIR.md) : pas du code. Ni l'un ni l'autre n'impose un run complet immédiat.
+    """
+    repo, start = base["repo"], base["commit"]
+    write(os.path.join(repo, A), "Feature: A\n  Scenario: A corrigé\n    Given autre chose\n")
+    write(os.path.join(repo, "A_REVOIR.md"), "# À revoir\n")
+    _commit(repo)
+    write(os.path.join(repo, "A_REVOIR.md"), "# À revoir (mis à jour)\n")
+    _commit(repo)
+    assert cd.shared_changes(repo, start, [INIT]) == []
+    os.remove(os.path.join(repo, A))                                 # supprimée : toujours partagé
+    _commit(repo)
+    assert cd.shared_changes(repo, start, [INIT]) == [f"{A} (supprimé)"]
+
+
+def test_no_full_run_when_no_lot_of_the_execution_succeeded():
+    since = "2026-12-11T15:01:53"
+    errored = [{"numero": 60, "statut": "termine", "fin": "2026-12-11T12:44:10"},
+               {"numero": 61, "statut": "erreur_compilation", "fin": "2026-12-11T15:11:20"}]
+    assert cd.unfinished_execution(errored, since) == [61]
+    ok = errored + [{"numero": 62, "statut": "termine", "fin": "2026-12-11T15:40:00"}]
+    assert cd.unfinished_execution(ok, since) == []
+    assert cd.unfinished_execution(errored[:1], since) == []         # livraison seule : aucun lot traité
+    assert cd.unfinished_execution(errored, "") == []
+
+
 # --- Décision du run complet ----------------------------------------------------------------------------------------
 
 def test_full_run_due_rules(monkeypatch):

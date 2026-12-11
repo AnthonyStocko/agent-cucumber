@@ -6739,6 +6739,8 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
     total = {"tokens_entree": 0, "cache_ecrit": 0, "cache_lu": 0, "tokens_sortie": 0, "cout_usd": 0.0, "tours": 0}
     lots = state["lots"]
     exit_code = 0
+    # Début de cette exécution : lots qu'elle a traités (fin ≥ ce moment), pour la décision du run complet
+    execution_start = datetime.now().isoformat(timespec="seconds")
 
     def add_usage(lot: dict, usage: dict) -> None:
         tokens = lot.setdefault("tokens", {})
@@ -7109,6 +7111,11 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
         # Run complet groupé : différé tant que le lot n'a pas touché de code partagé (seuils de lots et d'heures) ;
         # les runs du garde-fou des corrections, déjà obtenus, sont toujours utilisés
         due, reason = (True, "") if guarded or not profile.get("livraison_autonome") else             full_run_decision(state, worktree, profile)
+        unfinished = [] if guarded else cucumber_delivery.unfinished_execution(lots, execution_start)
+        if due and unfinished:
+            # Aucun lot abouti (erreur de fichiers, de compilation…) : ~45 min de run complet pour ne rien promouvoir
+            due, reason = False, (f"run complet non lancé : aucun lot de cette exécution n'a abouti (lot(s) "
+                                  f"{', '.join(map(str, unfinished))} en erreur, rien de vérifié)")
         if due:
             if reason:
                 print(f"[LIVRAISON] Run complet lancé : {reason}.")
