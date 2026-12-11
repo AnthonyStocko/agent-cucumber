@@ -326,11 +326,25 @@ def full_run_mode() -> str:
     return "lot" if os.getenv("CUCUMBER_RUN_COMPLET", "").strip().lower() == "lot" else "groupe"
 
 
+def unfinished_execution(lots: list, since: str) -> list:
+    """
+    Numéros des lots traités par cette exécution (fin ≥ `since`) quand AUCUN n'est terminé (lots en erreur de
+    fichiers, de compilation…) : rien n'a été vérifié, un run complet ne pourrait rien promouvoir. [] sinon, ou si
+    l'exécution n'a traité aucun lot (livraison seule).
+    """
+    done = [lot for lot in lots or [] if since and (lot.get("fin") or "") >= since]
+    return [lot.get("numero") for lot in done] if done and not any(
+        lot.get("statut") == "termine" for lot in done) else []
+
+
 def shared_changes(worktree: str, start: str, init_features=()) -> list:
     """
     Fichiers partagés modifiés depuis `start` (début de l'exécution) : fichier supprimé, renommé ou dont des lignes
     sont retirées, et toute feature d'init touchée. Un fichier ajouté, ou complété sans ligne retirée (nouveau step
     dans une classe existante, nouveau scénario), n'en est pas : il est couvert par la vérification du lot.
+    Une feature (hors init) modifiée n'en est pas non plus : ses scénarios corrigés sont vérifiés par leur lot, les
+    autres scénarios verts du fichier sont figés (cucumber_a_revoir.check_green) ; seuls les steps Java, fichiers de
+    données et autres fichiers lus par plusieurs features comptent. Les rapports de l'agent (*.md) ne comptent pas.
     """
     if not worktree or not start:
         return []
@@ -347,6 +361,8 @@ def shared_changes(worktree: str, start: str, init_features=()) -> list:
             continue
         added, removed, rel = parts
         kind = status.get(rel, "M")
+        if rel.lower().endswith(".md") or (rel.endswith(".feature") and rel not in init and kind != "D"):
+            continue
         if kind == "D":
             out.append(f"{rel} (supprimé)")
         elif rel in init:
