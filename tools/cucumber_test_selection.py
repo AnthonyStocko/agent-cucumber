@@ -73,10 +73,37 @@ def _rows(query, sql: str, schema: str) -> list:
         return []
 
 
-def feature_locations(text: str) -> set:
-    """Codes d'emplacement cités dans les tables d'une feature (colonnes d'emplacement)."""
+_KEYWORD = re.compile(r"^\s*(Given|When|Then|And|But|\*|Soit|Quand|Alors|Et|Mais)\s")
+_CHECK, _CONTINUATION = ("then", "alors"), ("and", "but", "*", "et", "mais")
+
+
+def check_step_lines(text: str) -> set:
+    """N° (base 1) des lignes de steps de contrôle : Then/Alors et les And/But/Et/Mais qui les suivent."""
+    out, checking = set(), False
+    for index, line in enumerate((text or "").splitlines()):
+        found = _KEYWORD.match(line)
+        if not found:
+            if re.match(r"^\s*(Scenario|Scénario|Background|Contexte|Example|Exemple)", line):
+                checking = False
+            continue
+        keyword = found.group(1).lower()
+        if keyword not in _CONTINUATION:
+            checking = keyword in _CHECK
+        if checking:
+            out.add(index + 1)
+    return out
+
+
+def feature_locations(text: str, checks: bool = True) -> set:
+    """
+    Codes d'emplacement cités dans les tables d'une feature (colonnes d'emplacement). `checks=False` ignore les
+    tables des steps de contrôle (Then et suivants) : un emplacement attendu n'y reçoit aucun stock du test.
+    """
     found = set()
-    for _step, headers, rows, _line in _feature_tables(text or ""):
+    skipped = set() if checks else check_step_lines(text)
+    for _step, headers, rows, line in _feature_tables(text or ""):
+        if line in skipped:
+            continue
         columns = [i for i, h in enumerate(headers) if h.strip().lower() in LOCATION_COLUMNS]
         for row in rows:
             for i in columns:
@@ -318,14 +345,16 @@ def _utc(reference_date: str) -> str:
 def occupied_reserves(worktree: str, files: list, schema: str, reference_date: str, query) -> list:
     """
     Configuration copiée : erreurs des features du lot qui créent du stock sur une réserve OCCUPÉE dans la copie
-    (contenu antérieur à la copie). Base illisible : [] (jamais bloquant sur une panne).
+    (contenu antérieur à la copie). Les tables des contrôles (Then) sont ignorées : une destination attendue, calculée
+    par le serveur (ex. EXT.GM en mode système), n'est pas une réserve où le test crée du stock.
+    Base illisible : [] (jamais bloquant sur une panne).
     """
     cited = {}
     for rel in files:
         path = os.path.join(worktree, *rel.split("/"))
         if rel.endswith(".feature") and os.path.exists(path):
             with open(path, encoding="utf-8", errors="replace") as f:
-                for code in feature_locations(f.read()):
+                for code in feature_locations(f.read(), checks=False):
                     cited.setdefault(code, rel)
     if not cited or not schema:
         return []

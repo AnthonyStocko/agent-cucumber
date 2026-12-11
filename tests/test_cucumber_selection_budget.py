@@ -266,6 +266,26 @@ def test_occupied_reserves_compare_the_copy_date_in_utc(tmp_path):
     assert f"c.created_date <= '{expected.isoformat(timespec='seconds')}'" in db.sql[-1]
 
 
+def test_occupied_reserves_ignore_expected_locations_of_checks(tmp_path):
+    """Une destination attendue dans un contrôle (Then), calculée par le serveur, n'est pas une réserve où le test
+    crée du stock : elle n'est pas refusée comme occupée (Canson, lot 16, EXT.GM en mode système, 11/12/2026)."""
+    feature = ("Feature: F\n  Scenario: S\n    Given CONTENT- Le stock suivant\n"
+               "      | refProductCode | wmsLocationCode | quantity |\n      | P1 | R.VIDE | 1 |\n"
+               "    When KIS- Valider\n"
+               "    Then CONTENT- Le stock suivant existe\n"
+               "      | refProductCode | wmsLocationCode |\n      | P1 | R.OCC |\n"
+               "    And CONTENT- Le mouvement suivant existe\n"
+               "      | refProductCode | wmsLocationCode |\n      | P1 | R.OCC2 |\n"
+               "  Scenario: T\n    And CONTENT- Le stock suivant\n"
+               "      | refProductCode | wmsLocationCode | quantity |\n      | P1 | R.SETUP | 1 |\n")
+    write(str(tmp_path / FEATURE), feature)
+    assert ts.feature_locations(feature) == {"R.VIDE", "R.OCC", "R.OCC2", "R.SETUP"}
+    assert ts.feature_locations(feature, checks=False) == {"R.VIDE", "R.SETUP"}
+    db = FakeDb()
+    assert ts.occupied_reserves(str(tmp_path), [FEATURE], "schema_test", "2026-11-13T09:56:45", db) == []
+    assert "R.OCC" not in db.sql[-1] and "R.VIDE" in db.sql[-1]
+
+
 def test_reserves_exclude_areas_of_default_replenishment_profile():
     """Zones exclues par le profil « otherwise » de la règle Replenishment : jamais proposées comme réserves."""
     lines = ['["FAS", "FAT"]']
