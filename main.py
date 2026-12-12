@@ -2357,6 +2357,9 @@ def check_cucumber_lot(client: str, label: str, worktree: str, base: str, cucumb
     # (sauf dans les scénarios vérifiés verts : figés par le contrôle suivant, une leçon ne peut pas les réécrire)
     # Un scénario vert à sa vérification mais en échec au dernier run complet n'est plus vert : corrigeable
     full_run = cucumber_simple.last_full_run(client)
+    # Scénario vérifié vert réécrit par le lot : rétabli tel qu'il a été vérifié (historique git), sans appel à l'IA
+    for line in cucumber_a_revoir.restore_green(worktree, cucumber_tools.load_state(client), full_run):
+        print(f"[LOT {label}] ♻️ {line}")
     errors += cucumber_lessons.check_files(worktree, files, cucumber_lessons.load(client),
                                            cucumber_a_revoir.green_ranges(worktree, cucumber_tools.load_state(client),
                                                                           full_run))
@@ -6528,6 +6531,8 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
               f"livraison partent désormais de {base}).")
     try:
         worktree = cucumber_tools.prepare_worktree(cucumber_repo_dir, client, state["base"], reset=not (resume_state or complete_state or reprise_state))
+        # Espace figé des étapes Dépôt / Initialisation : jamais visible pendant les lots (fausse référence pour l'IA)
+        cucumber_tools.drop_version_worktree(cucumber_repo_dir, client)
     except RuntimeError as e:
         print(f"❌ {e}")
         return 2

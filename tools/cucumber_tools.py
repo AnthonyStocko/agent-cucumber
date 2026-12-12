@@ -2472,6 +2472,23 @@ def prepare_worktree(cucumber_repo_dir: str, client_name: str, base: str, reset:
     return add_worktree(cucumber_repo_dir, worktree_dir(client_name), f"cucumber_{client_name}_coverage", base, reset)
 
 
+VERSION_WORKTREE = "worktree_version"
+
+
+def drop_version_worktree(cucumber_repo_dir: str, client_name: str) -> bool:
+    """
+    Retire l'espace des étapes Dépôt et Initialisation (branche de la version, figé à leur passage) : pendant les lots,
+    l'IA le prenait pour la référence et y « rétablissait » une version périmée (Canson, lot 67, 12/12/2026).
+    """
+    path = os.path.join(cache_dir(client_name), VERSION_WORKTREE)
+    if not os.path.isdir(path):
+        return False
+    _git(cucumber_repo_dir, "worktree", "remove", "--force", path)
+    shutil.rmtree(path, ignore_errors=True)
+    _git(cucumber_repo_dir, "worktree", "prune")
+    return True
+
+
 def add_worktree(cucumber_repo_dir: str, path: str, branch: str, base: str, reset: bool) -> str:
     """
     Worktree `path` du dépôt Cucumber client sur `branch`. `reset` : branche recréée depuis `base` ; sinon worktree

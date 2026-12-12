@@ -229,6 +229,47 @@ def test_green_fingerprint_of_an_older_lot_is_superseded_by_a_later_verified_cor
     assert ar.check_green(repo, state) == [] and ar.green_ranges(repo, state) == {}
 
 
+def test_green_scenario_rewritten_by_a_lot_is_restored_from_git_history(repo):
+    """
+    Lot 67 Canson : le scénario vert « par UP » réécrit par la correction d'un autre scénario du même fichier est
+    rétabli tel qu'il a été vérifié (commit de la vérification), sans toucher à l'autre scénario ni aux fins de ligne.
+    """
+    path = os.path.join(repo, "a.feature")
+    feature = ("Feature: F\r\n  # UP\r\n  Scenario: UP\r\n    When terminal \"ET02\"\r\n    Then ok\r\n"
+               "  Scenario: UE\r\n    When terminal \"ET01\"\r\n    Then ko\r\n")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(feature)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "vert")
+    green = {"@t": {"id": "a.feature::UP", "statut": "pertinent", "build": "https://j/job/X/838/"}}
+    ar.record_green(repo, green)
+    state = {"lots": [{"execution": {"scenarios": green}}]}
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(feature.replace('"ET02"', '"ET01"').replace("ko", "ok enfin"))
+    git(repo, "commit", "-q", "-am", "lot 67")
+    assert ar.check_green(repo, state)
+    lines = ar.restore_green(repo, state)
+    assert len(lines) == 1 and "/838/" in lines[0] and "rétabli" in lines[0]
+    assert ar.check_green(repo, state) == []
+    with open(path, "rb") as f:
+        restored = f.read().decode("utf-8")
+    assert restored == feature.replace("ko", "ok enfin")
+    # Déjà identique : rien à faire ; scénario retiré : pas recréé, check_green le signale
+    assert ar.restore_green(repo, state) == []
+    write(path, "Feature: F\n  Scenario: UE\n    Then ok\n")
+    assert ar.restore_green(repo, state) == [] and "retiré" in ar.check_green(repo, state)[0]
+
+
+def test_version_worktree_is_dropped_before_the_lots(repo, tmp_path, monkeypatch):
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    monkeypatch.setattr(ct, "cache_dir", lambda client: str(tmp_path / "cache"))
+    path = ct.add_worktree(repo, str(tmp_path / "cache" / ct.VERSION_WORKTREE), "version", "HEAD", reset=True)
+    assert os.path.isdir(path)
+    assert ct.drop_version_worktree(repo, "clientx") and not os.path.exists(path)
+    assert ct.drop_version_worktree(repo, "clientx") is False
+    assert str(tmp_path / "cache") not in git(repo, "worktree", "list")
+
+
 # --- Coût -------------------------------------------------------------------------------------------------------
 
 def test_lot_budget_stops_the_lot_and_cost_is_cumulated_per_specific(client, monkeypatch, capsys):

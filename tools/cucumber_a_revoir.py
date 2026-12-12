@@ -722,6 +722,62 @@ def green_ranges(worktree: str, state: dict, full_run: dict = None) -> dict:
     return ranges
 
 
+GREEN_HISTORY = 80
+
+
+def _green_block(worktree: str, rel: str, title: str, expected: str):
+    """(lignes du bloc, commit) du scénario tel qu'il a été vérifié vert (empreinte `expected`), cherché dans
+    l'historique git du fichier ; None s'il n'y est pas."""
+    log = _git(worktree, "log", f"-{GREEN_HISTORY}", "--format=%H", "--", rel)
+    for sha in (log.stdout or "").split() if log.returncode == 0 else []:
+        text = _git(worktree, "show", f"{sha}:{rel}").stdout or ""
+        if green_signature(text, title) == expected:
+            block = scenario_blocks(text).get(_title_key(title))
+            if block:
+                return block[1], sha
+    return None
+
+
+def restore_green(worktree: str, state: dict, full_run: dict = None) -> list:
+    """
+    Scénarios vérifiés verts réécrits depuis leur vérification (check_green) : bloc rétabli tel qu'il a été vérifié,
+    repris de l'historique git du fichier (0 token). L'IA « rétablissait » sinon depuis une mauvaise référence et le
+    lot restait bloqué (Canson, lot 67, 12/12/2026). Un scénario retiré n'est pas recréé (check_green le signale).
+    Renvoie une ligne par scénario rétabli.
+    """
+    done = []
+    for item in latest_verifications(state):
+        expected = item.get("empreinte_verte")
+        if item.get("statut") != "pertinent" or not expected or no_longer_green(item, full_run):
+            continue
+        rel, _, title = item["id"].partition("::")
+        path = os.path.join(worktree, *rel.split("/"))
+        if not os.path.exists(path):
+            continue
+        text = _read_text_file(path)
+        if green_signature(text, title) in (expected, ""):
+            continue
+        found = _green_block(worktree, rel, title, expected)
+        if not found:
+            continue
+        block, sha = found
+        _, start, end = _block_ranges(text)[_title_key(title)]
+        lines = text.splitlines()
+        with open(path, "rb") as f:
+            raw = f.read()
+        newline = "\r\n" if b"\r\n" in raw else "\n"
+        rebuilt = "\n".join(lines[:start] + list(block) + lines[end:]) + ("\n" if text.endswith("\n") else "")
+        with open(path, "w", encoding="utf-8", newline=newline) as f:
+            f.write(rebuilt)
+        if green_signature(_read_text_file(path), title) == expected:
+            done.append(f"{rel} / {title} : scénario vérifié vert ({item.get('build') or 'build vert'}) réécrit par "
+                        f"le lot, rétabli tel qu'il a été vérifié (commit {sha[:8]})")
+        else:
+            with open(path, "wb") as f:
+                f.write(raw)
+    return done
+
+
 def check_green(worktree: str, state: dict, full_run: dict = None) -> list:
     """
     Erreurs : scénario vérifié vert (empreinte connue) modifié ou retiré depuis — interdit. Sauf s'il échoue au dernier
