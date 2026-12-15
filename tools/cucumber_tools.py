@@ -189,16 +189,37 @@ def lot_green(lot: dict) -> bool:
     return green
 
 
+def sans_objet_proof(result: dict) -> str:
+    """
+    Preuve qu'un spécifique est SANS OBJET (aucun comportement propre à tester) d'après le résultat de son dernier
+    lot : « non_couvert » trié technique, ou avec une preuve `sans_objet` ; '' sinon. Même règle que
+    cucumber_testability.assess (état « sans_objet »).
+    """
+    result = result or {}
+    if result.get("statut") != "non_couvert":
+        return ""
+    reason = result.get("raison") or ""
+    if result.get("tri") or reason == TECHNICAL_REASON:
+        return reason or "spécifique technique, sans comportement propre"
+    proof = result.get("sans_objet") or {}
+    return (proof.get("preuve") or "").strip() if isinstance(proof, dict) else ""
+
+
 def mark_reprise(state: dict, spec_ids: list) -> dict:
     """
     Relance de spécifiques déjà générés : leur dernier lot écrit repart en « reprise » (test existant vérifié puis
     corrigé, jamais régénéré). Un lot déjà vert n'est pas relancé. Renvoie {"reprises": [numéros], "verts": [ids],
-    "absents": [ids sans test écrit, à générer]}.
+    "absents": [ids sans test écrit, à générer], "sans_objet": [ids dont le dernier résultat prouve qu'ils sont sans
+    objet : jamais générés ni repris]}.
     """
-    out = {"reprises": [], "verts": [], "absents": []}
+    out = {"reprises": [], "verts": [], "absents": [], "sans_objet": []}
+    results = latest_results(state)
     for spec_id in spec_ids:
         lot = latest_written_lot(state, spec_id)
-        if not lot:
+        # Résultat propre du spécifique : son lot a pu écrire des fichiers pour un autre spécifique
+        if sans_objet_proof(results.get(spec_id)):
+            out["sans_objet"].append(spec_id)
+        elif not lot:
             out["absents"].append(spec_id)
         elif lot_green(lot):
             out["verts"].append(spec_id)

@@ -369,7 +369,8 @@ def merge_features(previous: list, current: list) -> list:
 # Étape 5 : vue de couverture (ce qui est déjà couvert par un test, ce qui ne l'est pas)
 # ---------------------------------------------------------------------------
 
-COVERAGE_STATES = {"a_corriger": "⚠️ À corriger", "non_couverte": "⭕ Non couverte", "couverte": "✅ Couverte"}
+COVERAGE_STATES = {"a_corriger": "⚠️ À corriger", "non_couverte": "⭕ Non couverte", "couverte": "✅ Couverte",
+                   "sans_objet": "▫️ Sans objet"}
 
 
 def _build_number(value) -> int:
@@ -462,15 +463,27 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
     qu'une fonctionnalité affichée « à corriger » soit bien reprise quand on la lance. Une fonctionnalité verte dont un
     scénario échoue au dernier run complet (`full_run`, last_full_run) plus récent que ses lots passe « à corriger »,
     sauf si cet échec est une cause commune du run (common_causes) : elle reste couverte et la cause est signalée.
-    Ordre : à corriger, puis non couvertes, puis couvertes ; ordre de `features` conservé dans chaque groupe.
+    Une tâche SANS OBJET prouvée par son dernier résultat (cucumber_tools.sans_objet_proof : aucun comportement
+    propre) n'est pas attendue : elle ne rend pas sa fonctionnalité « à corriger » ni « non couverte » ; une fonctionnalité dont
+    toutes les tâches sont sans objet est « sans_objet », hors du total (coverage_counts).
+    Ordre : à corriger, puis non couvertes, puis couvertes, puis sans objet ; ordre de `features` conservé dans chaque
+    groupe.
     """
     from tools import cucumber_tools
     causes = common_causes(full_run)
+    results = cucumber_tools.latest_results(state or {})
     rows = []
     for feature in features or []:
         ids = [i for i in feature["id"].split(",") if i]
-        lots = {i: cucumber_tools.latest_written_lot(state or {}, i) for i in ids}
         row = {"id": feature["id"], "libelle": feature["libelle"]}
+        # Résultat propre de la tâche : un lot partagé avec une autre tâche a pu écrire des fichiers pour celle-ci
+        proofs = {i: cucumber_tools.sans_objet_proof(results.get(i)) for i in ids}
+        if ids and all(proofs.get(i) for i in ids):
+            rows.append({**row, "etat": "sans_objet", "resultat": "Sans objet (aucun comportement propre à tester) : "
+                                                                  + proofs[ids[0]]})
+            continue
+        ids = [i for i in ids if not proofs.get(i)]
+        lots = {i: cucumber_tools.latest_written_lot(state or {}, i) for i in ids}
         if not any(lots.values()):
             rows.append({**row, "etat": "non_couverte", "resultat": "Aucun test pour l'instant."})
             continue
@@ -498,9 +511,10 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
 
 
 def coverage_counts(rows: list) -> dict:
-    """Nombre de fonctionnalités par état : {couverte, a_corriger, non_couverte, total}."""
+    """Nombre de fonctionnalités par état : {couverte, a_corriger, non_couverte, sans_objet, total} ; total hors
+    sans objet."""
     counts = {key: sum(1 for r in rows if r["etat"] == key) for key in COVERAGE_STATES}
-    return {**counts, "total": len(rows)}
+    return {**counts, "total": len(rows) - counts["sans_objet"]}
 
 
 # Schéma des runs Jenkins attribué à chaque build : le job prend un slot libre du pool (« Build running on slot N »)

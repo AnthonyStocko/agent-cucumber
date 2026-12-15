@@ -485,7 +485,28 @@ def test_coverage_rows_classes_and_orders_features():
                                                     ("sp-a", "couverte")]
     assert "attendu faux" in rows[0]["resultat"]
     assert rows[1]["resultat"] == "Aucun test pour l'instant."
-    assert cs.coverage_counts(rows) == {"couverte": 1, "a_corriger": 1, "non_couverte": 1, "total": 3}
+    assert cs.coverage_counts(rows) == {"couverte": 1, "a_corriger": 1, "non_couverte": 1, "sans_objet": 0,
+                                        "total": 3}
+
+
+def test_coverage_rows_sans_objet_task_is_not_expected():
+    """Tâche sans objet prouvée (même dans un lot qui a écrit pour une autre) : ni manquante, ni dans le total."""
+    state = _coverage_state()
+    state["lots"][0]["ids"].append("sp-s")
+    state["lots"][0]["resultats"].append({"id": "sp-s", "statut": "non_couvert", "raison": "aucun écart",
+                                          "sans_objet": {"preuve": "Action.java:12 : identique au Standard"}})
+    state["lots"].append({"numero": 3, "ids": ["sp-t"], "resultats": [
+        {"id": "sp-t", "statut": "non_couvert", "sans_objet": {"preuve": "process.xml l.3 : seul écart, un libellé"}}]})
+    rows = {r["id"]: r for r in cs.coverage_rows(state, [{"id": "sp-a,sp-s", "libelle": "AS"},
+                                                         {"id": "sp-t", "libelle": "T"},
+                                                         {"id": "sp-c,sp-t", "libelle": "CT"}])}
+    assert rows["sp-a,sp-s"]["etat"] == "couverte"
+    assert rows["sp-t"]["etat"] == "sans_objet" and "seul écart, un libellé" in rows["sp-t"]["resultat"]
+    assert rows["sp-c,sp-t"]["etat"] == "non_couverte"
+    assert cs.coverage_counts(list(rows.values()))["total"] == 2
+    # Relance (main.py --reprise) : jamais générée ni reprise
+    marked = ct.mark_reprise(state, ["sp-s", "sp-t", "sp-c"])
+    assert marked["sans_objet"] == ["sp-s", "sp-t"] and marked["absents"] == ["sp-c"]
 
 
 def test_coverage_rows_ticket_with_several_tasks_green_only_when_all_green():

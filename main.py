@@ -6405,6 +6405,8 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
         marked = cucumber_tools.mark_reprise(state, wanted)
         for spec_id in marked["verts"]:
             print(f"[CUCUMBER] ✅ {spec_id} — {specifics[spec_id]['libelle']} : test déjà vert, non relancé.")
+        for spec_id in marked["sans_objet"]:
+            print(f"[CUCUMBER] ▫️ {spec_id} — {specifics[spec_id]['libelle']} : sans objet prouvé, non généré.")
         if marked["reprises"]:
             print(f"[CUCUMBER] Reprise du test existant : lot(s) {', '.join(map(str, marked['reprises']))} "
                   f"(vérification puis correction, aucune régénération).")
