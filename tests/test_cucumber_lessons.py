@@ -163,7 +163,7 @@ def test_already_generated_specific_is_resumed_never_regenerated():
     state = {"lots": [_lot(1, ["sp-a"]), _lot(2, ["sp-a"]), _lot(3, ["sp-b"], green=True),
                       {"numero": 4, "ids": ["sp-c"], "statut": "erreur", "resultats": None}]}
     marked = ct.mark_reprise(state, ["sp-a", "sp-b", "sp-c"])
-    assert marked == {"reprises": [2], "verts": ["sp-b"], "absents": ["sp-c"]}
+    assert marked == {"reprises": [2], "verts": ["sp-b"], "absents": ["sp-c"], "sans_objet": []}
     assert state["lots"][1]["statut"] == ct.REPRISE and state["lots"][0]["statut"] == "termine"
     assert state["lots"][2]["statut"] == "termine"                    # vert : jamais relancé
     # Étape 5 : reprise par défaut, nouvelle génération seulement sur demande confirmée

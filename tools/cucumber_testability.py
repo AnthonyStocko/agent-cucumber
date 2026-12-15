@@ -33,7 +33,7 @@ from datetime import datetime
 
 from tools import cucumber_init_data, cucumber_profile
 from tools.cucumber_tools import (TECHNICAL_REASON, _read_json, _read_text_file, _write_json, cache_dir,
-                                  coverage_path, latest_results, load_state, worktree_dir)
+                                  coverage_path, latest_results, load_state, sans_objet_proof, worktree_dir)
 
 STATES = {"testable": "testable", "a_confirmer": "testable, informations à confirmer",
           "non_testable": "non testable aujourd'hui", "sans_objet": "sans objet (aucun comportement propre)"}
@@ -480,9 +480,9 @@ def assess(result: dict, index: dict, profile: dict = None, title: str = "") -> 
         return out
     if result.get("tri") or reason == TECHNICAL_REASON:
         return {**out, "etat": "sans_objet", "preuve": reason}
-    sans_objet = result.get("sans_objet") or {}
-    if isinstance(sans_objet, dict) and (sans_objet.get("preuve") or "").strip():
-        return {**out, "etat": "sans_objet", "preuve": sans_objet["preuve"].strip()}
+    proof = sans_objet_proof(result)
+    if proof:
+        return {**out, "etat": "sans_objet", "preuve": proof}
     blocker = result.get("blocage") or {}
     kind = blocker.get("type", "") if isinstance(blocker, dict) else ""
     proof = (blocker.get("preuve") or "").strip() if isinstance(blocker, dict) else ""
