@@ -276,7 +276,47 @@ def linked_scenarios(spec: dict, result: dict, sources: dict) -> list:
     for identifier in list(sources["imports"]) + list(sources["desactives"]):
         if identifier.split("::", 1)[0] in features and identifier not in ids:
             ids.append(identifier)
+    ids = renamed_replaced(ids, sources)
     return [scenario_status(i, sources) for i in ids]
+
+
+_SCENARIO_LINE = re.compile(r"^\s*(?:Scenario Outline|Scenario Template|Scenario|Scénario|Plan du [Ss]cénario)\s*:\s*(.+?)\s*$")
+
+
+def feature_titles(worktree: str, rel: str, cache: dict) -> list:
+    """Titres des scénarios de la feature `rel` du worktree ; None si le fichier n'y est pas (mis en cache)."""
+    if rel not in cache:
+        path = os.path.join(worktree or "", rel)
+        text = _read_text_file(path) if worktree and os.path.isfile(path) else None
+        cache[rel] = None if text is None else [
+            m.group(1) for line in text.splitlines() if not line.lstrip().startswith("#")
+            for m in [_SCENARIO_LINE.match(line)] if m]
+    return cache[rel]
+
+
+def renamed_replaced(ids: list, sources: dict) -> list:
+    """
+    Scénario écrit par un lot puis renommé (correction, réécriture) : son titre enregistré n'existe plus dans la
+    feature du worktree. Il est remplacé par les scénarios actuels de cette feature qu'aucun lot n'attribue à un
+    autre spécifique (`revendiques`). Sans worktree ou feature absente : rien ne change.
+    """
+    worktree, cache = sources.get("worktree"), sources.setdefault("titres", {})
+    claimed = sources.get("revendiques") or set()
+    out = []
+    for identifier in ids:
+        rel, _, title = identifier.partition("::")
+        titles = feature_titles(worktree, rel, cache)
+        if titles is None or title.strip() in titles:
+            out.append(identifier)
+            continue
+        out += [i for i in (scenario_id(rel, t) for t in titles) if i not in claimed and i not in out and i not in ids]
+    return out
+
+
+def claimed_scenarios(results: dict) -> set:
+    """Identifiants des scénarios enregistrés par les lots, tous spécifiques confondus."""
+    return {scenario_id(s.get("fichier", ""), str(s.get("nom", "")).rsplit(" / ", 1)[-1])
+            for r in results.values() for s in r.get("scenarios") or [] if isinstance(s, dict) and s.get("fichier")}
 
 
 UNDETERMINED = "non déterminé"
@@ -551,7 +591,9 @@ def coverage_sources(client_name: str, state: dict) -> dict:
             "desactives": disabled_scenarios(worktree_dir(client_name)),
             "mis_de_cote": {e.get("id") for e in state.get("mis_de_cote") or []},
             "audit": cucumber_audit.load_audit(client_name).get("scenarios") or {},
-            "existants": cucumber_links.current_links(client_name) if client_name else {}}
+            "existants": cucumber_links.current_links(client_name) if client_name else {},
+            "worktree": worktree_dir(client_name) if client_name else "",
+            "revendiques": claimed_scenarios(latest_results(state))}
 
 
 def init_state_of(client_name: str, profile: dict) -> str:
