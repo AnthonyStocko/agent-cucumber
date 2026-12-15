@@ -358,6 +358,41 @@ _ASSERT_JAVA = re.compile(r"\b(assert\w*|fail|verify\w*|should\w*)\s*\(")
 DOSSIER_TESTS = "src/test/"
 
 
+def sortie_de_build(rel: str) -> bool:
+    """Sortie de compilation Maven (target/ à la racine ou d'un module) : jamais une modification de la régénération."""
+    rel = rel.replace("\\", "/").strip("/")
+    return rel == "target" or rel.startswith("target/") or "/target/" in f"/{rel}/"
+
+
+_CATCH_TETE = re.compile(r"catch\s*\(\s*(?:final\s+)?[\w.|\s]+?\s(\w+)\s*\)\s*\{")
+_RECEPTEUR = re.compile(r"^\s*(?:[\w<>\[\],.?\s]+\s)?(\w+)\s*(?:\+?=(?!=)|\.(?:add|addAll|put|append)\s*\()")
+
+
+def _instructions_assertion(texte: str) -> list:
+    """Instructions (jusqu'au « ; ») qui vérifient ou relancent, multi-lignes comprises."""
+    out = []
+    for m in re.finditer(r"\b(?:assert\w*|fail|verify\w*|should\w*)\s*\(|\bthrow\b", texte):
+        fin = texte.find(";", m.end())
+        # Littéraux retirés : seul un nom de variable relu compte, pas le même mot dans le texte du message
+        out.append(re.sub(r'"(?:\\.|[^"\\])*"', '""', texte[m.start():fin if fin >= 0 else len(texte)]))
+    return out
+
+
+def _catch_rapporte(capture: str, texte: str) -> bool:
+    """
+    Le catch garde l'erreur dans une variable (ou une collection) que relit une vérification du fichier : l'erreur
+    figure dans le message d'échec, elle n'est pas avalée (relecture d'une donnée asynchrone, diagnostic).
+    """
+    tete = _CATCH_TETE.match(capture)
+    if not tete:
+        return False
+    variable = tete.group(1)
+    corps = capture[tete.end():]
+    recepteurs = {r.group(1) for instr in corps.split(";") if re.search(rf"\b{variable}\b", instr)
+                  for r in [_RECEPTEUR.match(instr)] if r and r.group(1) != variable}
+    return any(re.search(rf"\b{r}\b", instr) for r in recepteurs for instr in _instructions_assertion(texte))
+
+
 def scenarios(texte: str) -> dict:
     """{titre: {"tags": set, "assertions": int, "commente": False}} d'une feature (scénarios actifs), plus les titres
     commentés sous la clé spéciale « # » (ensemble)."""
@@ -414,6 +449,8 @@ def controler_regeneration(avant: dict, apres: dict, partagees=()) -> dict:
         violations.append({"fichier": fichier, "regle": regle, "detail": detail[:300]})
 
     for rel in sorted(set(avant) | set(apres)):
+        if sortie_de_build(rel):
+            continue
         texte_avant, texte_apres = avant.get(rel), apres.get(rel)
         if not rel.replace("\\", "/").startswith(DOSSIER_TESTS):
             viole(rel, "code_application", "fichier hors des tests (code de l'application testée)")
@@ -439,7 +476,8 @@ def controler_regeneration(avant: dict, apres: dict, partagees=()) -> dict:
         elif rel.endswith(".java"):
             ajoutees = _ajoutees(texte_avant, texte_apres)
             bloc = "\n".join(ajoutees)
-            if _CATCH_VIDE.search(bloc) or _CATCH_AVALE.search(bloc):
+            if _CATCH_VIDE.search(bloc) or any(not _catch_rapporte(m.group(0), texte_apres or bloc)
+                                               for m in _CATCH_AVALE.finditer(bloc)):
                 viole(rel, "erreur_avalee", "try/catch qui avale l'erreur")
             retirees = sum(1 for l in _retirees(texte_avant, texte_apres) if _ASSERT_JAVA.search(l))
             ajout = sum(1 for l in ajoutees if _ASSERT_JAVA.search(l))

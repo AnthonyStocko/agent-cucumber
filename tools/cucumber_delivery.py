@@ -209,6 +209,26 @@ def _changes(worktree: str, base: str, head: str) -> list:
     return [(out[i], out[i + 1]) for i in range(0, len(out) - 1, 2)]
 
 
+def drop_build_output(worktree: str) -> list:
+    """
+    Sorties Maven (target/) changées par les commits à envoyer : remises à l'état de la base (ajoutées : retirées du
+    suivi, laissées sur le disque), pour que le prochain commit les annule. Elles ne sont jamais livrables ; un commit
+    de l'agent qui les embarquait (rétablissement anti-triche) bloquait tous les push suivants. Renvoie les chemins.
+    """
+    from tools.cucumber_boucle import sortie_de_build
+    base, head = outgoing_range(worktree)
+    if base is None:
+        return []
+    changed = [(status, path) for status, path in _changes(worktree, base, head) if sortie_de_build(path)]
+    added = [path for status, path in changed if status.startswith("A") or not base]
+    kept = [path for status, path in changed if path not in added]
+    if added:
+        _git(worktree, "rm", "-q", "--cached", "--", *added)
+    if kept:
+        _git(worktree, "checkout", base, "--", *kept)
+    return [path for _, path in changed]
+
+
 def scenario_titles(text: str) -> list:
     return [m.group(1) for line in (text or "").splitlines() for m in [SCENARIO.match(line)] if m
             and not line.lstrip().startswith("#")]

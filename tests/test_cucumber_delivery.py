@@ -109,6 +109,16 @@ def test_push_refused_for_pom_protected_file_or_deleted_scenario_without_decisio
     assert _remote_head(setup["origin"], "cucumber-agent") == git(worktree, "rev-parse", "HEAD")
 
 
+def test_build_output_committed_by_the_agent_is_dropped_before_push(setup):
+    worktree = setup["worktree"]
+    _change(worktree, "target/surefire-reports/x.txt", "build\n")              # commit de l'agent qui l'embarquait
+    _change(worktree, FEATURE, TEXT + "\n  Scenario: Troisième\n    Given z\n")
+    error, _ = cc.push_for_verification(worktree, "cucumber-agent", "x")
+    assert error == ""
+    assert git(worktree, "ls-files", "target") == ""
+    assert os.path.exists(os.path.join(worktree, "target", "surefire-reports", "x.txt"))   # laissé sur le disque
+
+
 def test_pause_blocks_every_write(setup):
     worktree = setup["worktree"]
     cd.set_pause(True, "Une Personne")

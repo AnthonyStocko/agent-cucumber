@@ -487,7 +487,7 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
         if not any(lots.values()):
             rows.append({**row, "etat": "non_couverte", "resultat": "Aucun test pour l'instant."})
             continue
-        red = [i for i in ids if not (lots[i] and cucumber_tools.lot_green(lots[i]))]
+        red = [i for i in ids if not (lots[i] and cucumber_tools.lot_green(lots[i], i))]
         failure, note = ("", "") if red else _full_run_failure([lot for lot in lots.values() if lot], full_run,
                                                                 causes)
         if failure:
@@ -495,7 +495,8 @@ def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
             rows.append({**row, "etat": "a_corriger", "resultat": failure, "import": full_run["numero"]})
             continue
         if not red:
-            scenarios = {k for lot in lots.values() for k in ((lot.get("execution") or {}).get("scenarios") or {})}
+            scenarios = {(lot["numero"], k) for i, lot in lots.items() if lot
+                         for k in cucumber_tools.spec_lot_tags(lot, i)}
             rows.append({**row, "etat": "couverte",
                          "resultat": f"{len(scenarios)} scénario(s) vert(s), vérifié(s) par exécution."
                                      + (f" {note}" if note else "")})

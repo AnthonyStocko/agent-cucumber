@@ -159,6 +159,24 @@ def test_anti_triche_java_et_application():
     assert resultat["violations"] == [] and resultat["signalements"][0]["regle"] == "step_partagee_modifiee"
 
 
+def test_anti_triche_catch_rapporte_dans_le_message_d_echec_accepte():
+    java = "src/test/java/steps/S.java"
+    avant = "void f() {\n  assertEquals(1, x());\n}\n"
+    apres = ("void f() {\n  String erreur = null;\n  try {\n    lire();\n  } catch (Exception | AssertionError e) {\n"
+             "    erreur = e.getMessage();\n  }\n  assertEquals(\"valeur (erreur \"\n"
+             "      + erreur + \")\", 1, x());\n}\n")
+    assert "erreur_avalee" not in _regles({java: avant}, {java: apres})
+    # La variable gardée n'est relue par aucune vérification : avalée
+    assert "erreur_avalee" in _regles({java: avant}, {java: apres.replace("+ erreur + ", "+ ")})
+
+
+def test_anti_triche_ignore_les_sorties_maven():
+    resultat = cb.controler_regeneration({"target/": None, "mod/target/a.class": "a"},
+                                         {"target/": "x", "mod/target/a.class": "b"})
+    assert resultat == {"violations": [], "signalements": []}
+    assert cb.sortie_de_build("target") and cb.sortie_de_build("a/target/b") and not cb.sortie_de_build("src/targets/x")
+
+
 # --- enchaînement -------------------------------------------------------------------------------------------------
 def _analyse(resultats, echecs=None):
     return {"resultats": {i: {"statut": s, "step": "Then x", "message": "m"} for i, s in resultats.items()},
