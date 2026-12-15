@@ -291,12 +291,15 @@ def shared_data(worktree: str, rels, init_features=()) -> dict:
     """
     Règle « données uniques par feature » : {feature: [{code, features}]} des codes de données que chaque feature
     de `rels` partage avec une autre feature du dépôt. Exclus : codes des features d'init (références communes
-    voulues) et clés de tickets citées en tag.
+    voulues), clés de tickets citées en tag et sorties de compilation `target/` (copie Maven de chaque feature :
+    la feature y partagerait tous ses codes avec elle-même).
     """
     if not worktree or not os.path.isdir(worktree):
         return {}
     codes, tickets = {}, set()
     for rel in _git(worktree, "ls-files", "-co", "--exclude-standard", "--", "*.feature").stdout.splitlines():
+        if "target" in rel.split("/")[:-1]:
+            continue
         text = _read_text_file(os.path.join(worktree, *rel.split("/")))
         codes[rel] = _feature_codes(text)
         tickets.update(t.lstrip("@") for t in re.findall(r"@[\w.-]+", text))

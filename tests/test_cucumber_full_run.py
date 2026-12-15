@@ -119,6 +119,23 @@ def test_full_run_puts_isolated_greens_back_in_failure(project):
     assert cf.missing(analysis) == []
 
 
+def test_maven_copy_under_target_is_not_another_feature(project):
+    """La copie Maven target/test-classes d'une feature (non ignorée par git) ne fait pas d'elle une donnée partagée."""
+    text = (f"Feature: Retours (contrôle) fictifs\n\n  {CLIENT_TAG}\n  Scenario: {A}\n    Given l'UM \"UMF-FIC-9\"\n"
+            f"    Then CONTENT- unités de manutention\n")
+    write(os.path.join(project, PAREN), text)
+    write(os.path.join(project, "target", "test-classes", *PAREN.split("/")[3:]), text)
+    assert ci.shared_data(project, [PAREN]) == {}
+    # Le message cite le code de la feature : jamais classé « dépendance entre tests » à cause de sa propre copie
+    contexts = ci.run_contexts({f"{PAREN}::{A}": {"statut": "echoue"}}, {}, project)
+    result = {"message": "Champ UMF-FIC-9 attendu X expected:<X> but was:<null>", "step": "CONTENT- unités",
+              "contexte": contexts.get(f"{PAREN}::{A}", {})}
+    assert cf.classify(result)["nature"] != "dependance_tests"
+    # Une vraie autre feature qui reprend le code reste signalée
+    write(os.path.join(project, OTHER), text.replace("Retours (contrôle) fictifs", "Quai"))
+    assert ci.shared_data(project, [PAREN])[PAREN] == [{"code": "UMF-FIC-9", "features": ["Quai.feature"]}]
+
+
 def test_later_full_run_green_wins_over_an_isolated_failure(project):
     first = ci.import_files(CLIENT, {"console.txt": _console().encode("utf-8")})
     ci.analyse(CLIENT, first["numero"], ct.load_state(CLIENT), project)
