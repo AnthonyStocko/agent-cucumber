@@ -851,6 +851,10 @@ def push_for_verification(worktree: str, branch: str, message: str, decision: bo
     forced = ignored_test_files(worktree)
     if forced:
         _git(worktree, "add", "-f", "--", *forced)
+    dropped = cucumber_delivery.drop_build_output(worktree)
+    if dropped:
+        print(f"[CUCUMBER] ⚠️ {len(dropped)} sortie(s) Maven (target/) retirée(s) des commits à envoyer : jamais "
+              f"livrées")
     committed = (_git(worktree, "diff", "--cached", "--quiet").returncode != 0
                  and _git(worktree, "commit", "-m", message).returncode == 0)
     refused = cucumber_delivery.check_push(worktree, branch, decision=decision)

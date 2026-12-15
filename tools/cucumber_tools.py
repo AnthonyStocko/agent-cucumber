@@ -178,9 +178,37 @@ def spec_feature_files(state: dict, spec_ids: list) -> set:
             if f.endswith(".feature")}
 
 
-def lot_green(lot: dict) -> bool:
-    """Lot dont tous les scénarios exécutés sont verts sur Jenkins (statut « pertinent »)."""
-    scenarios = list(((lot.get("execution") or {}).get("scenarios") or {}).values())
+def spec_scenario_tags(lot: dict, spec_id: str) -> set:
+    """
+    Tags d'exécution du lot qui portent les scénarios de `spec_id` (lot["tags"] : tag → « fichier::titre », croisé
+    avec les scénarios de son résultat) ; vide si le rattachement est impossible.
+    """
+    own = {(sc.get("fichier") or "", (sc.get("nom") or "").split(" / ", 1)[-1].strip())
+           for r in lot.get("resultats") or [] if isinstance(r, dict) and r.get("id") == spec_id
+           for sc in r.get("scenarios") or [] if isinstance(sc, dict)}
+    return {tag for tag, ref in (lot.get("tags") or {}).items()
+            if isinstance(ref, str) and tuple(part.strip() for part in ref.split("::", 1)) in own}
+
+
+def lot_green(lot: dict, spec_id: str = "") -> bool:
+    """
+    Lot dont tous les scénarios exécutés sont verts sur Jenkins (statut « pertinent »). Avec `spec_id` : les
+    scénarios rattachés à une AUTRE tâche du lot ne comptent pas (un lot partagé ne la rend plus rouge par le
+    scénario d'une autre) ; un scénario non rattaché compte toujours.
+    """
+    executed = (lot.get("execution") or {}).get("scenarios") or {}
+    return _green([executed[tag] for tag in (spec_lot_tags(lot, spec_id) if spec_id else executed)])
+
+
+def spec_lot_tags(lot: dict, spec_id: str) -> list:
+    """Tags exécutés du lot qui comptent pour `spec_id` : tous, sauf ceux rattachés à une autre tâche du lot."""
+    executed = (lot.get("execution") or {}).get("scenarios") or {}
+    others = {tag for other in lot.get("ids") or [] if other != spec_id for tag in spec_scenario_tags(lot, other)}
+    others -= spec_scenario_tags(lot, spec_id)
+    return [tag for tag in executed if tag not in others]
+
+
+def _green(scenarios: list) -> bool:
     green = bool(scenarios) and all(s.get("statut") == "pertinent" for s in scenarios)
     if green and os.getenv("CUCUMBER_CLEANUP_PROOF", "1").strip() != "0":
         # Vert seulement avec la preuve du nettoyage (deux runs sans restauration, base relue) : un lot vert d'avant
@@ -221,7 +249,7 @@ def mark_reprise(state: dict, spec_ids: list) -> dict:
             out["sans_objet"].append(spec_id)
         elif not lot:
             out["absents"].append(spec_id)
-        elif lot_green(lot):
+        elif lot_green(lot, spec_id):
             out["verts"].append(spec_id)
         elif lot["numero"] not in out["reprises"]:
             lot["statut"] = REPRISE

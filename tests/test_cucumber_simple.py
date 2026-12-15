@@ -515,6 +515,25 @@ def test_coverage_rows_ticket_with_several_tasks_green_only_when_all_green():
     assert cs.coverage_rows({}, [{"id": "sp-a", "libelle": "A"}])[0]["etat"] == "non_couverte"
 
 
+def test_coverage_rows_shared_lot_judges_each_task_on_its_own_scenarios(monkeypatch):
+    """Lot partagé : le scénario non vérifié d'une tâche ne rend plus l'autre rouge ; non rattaché, il compte."""
+    monkeypatch.setenv("CUCUMBER_CLEANUP_PROOF", "1")
+    ok = {"statut": "pertinent", "niveaux": {"nettoyage": ["ok"]}}
+    lot = {"numero": 7, "ids": ["sp-x", "sp-y"], "fichiers": ["f.feature"],
+           "tags": {"@t_1": "f.feature::Premier", "@t_2": "f.feature::Second"},
+           "resultats": [{"id": "sp-x", "statut": "couvert", "scenarios": [{"nom": "F / Premier", "fichier": "f.feature"}]},
+                         {"id": "sp-y", "statut": "couvert", "scenarios": [{"nom": "F / Second", "fichier": "f.feature"}]}],
+           "execution": {"scenarios": {"@t_1": ok, "@t_2": {"statut": "non_verifie"}}}}
+    rows = {r["id"]: r for r in cs.coverage_rows({"lots": [lot]}, [{"id": "sp-x", "libelle": "X"},
+                                                                    {"id": "sp-y", "libelle": "Y"}])}
+    assert rows["sp-x"]["etat"] == "couverte" and rows["sp-x"]["resultat"].startswith("1 scénario(s)")
+    assert rows["sp-y"]["etat"] == "a_corriger"
+    assert ct.mark_reprise({"lots": [dict(lot)]}, ["sp-x"])["verts"] == ["sp-x"]
+    # Second scénario rattaché à aucune tâche : il compte pour chacune
+    lot["tags"]["@t_2"] = "f.feature::Renommé"
+    assert cs.coverage_rows({"lots": [lot]}, [{"id": "sp-x", "libelle": "X"}])[0]["etat"] == "a_corriger"
+
+
 def test_coverage_rows_follows_relaunch_rule_of_main(monkeypatch):
     """Tâche sans scénario propre dans un lot vert : couverte, comme pour main.py qui ne la relance pas."""
     monkeypatch.setenv("CUCUMBER_CLEANUP_PROOF", "1")

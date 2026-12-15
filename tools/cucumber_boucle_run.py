@@ -89,7 +89,7 @@ class Operations:
     def fichiers_modifies(self, depuis: str) -> list:
         noms = set(self._git("diff", "--name-only", depuis, "HEAD").splitlines()) if depuis else set()
         noms |= {l[3:].strip() for l in self._git("status", "--porcelain").splitlines() if len(l) > 3}
-        return sorted(n.replace("\\", "/") for n in noms if n)
+        return sorted(n.replace("\\", "/") for n in noms if n and not cb.sortie_de_build(n))
 
     def lire(self, rels: list, commit: str = "") -> dict:
         out = {}
@@ -108,6 +108,10 @@ class Operations:
 
     def retablir(self, rels: list, commit: str, raison: str) -> None:
         """Fichiers rétablis dans leur état d'avant la régénération (anti-triche), commit dédié."""
+        # Jamais les sorties Maven : rétablir « target/ » l'ajoutait au suivi et la garde d'écriture refusait le push
+        rels = [r for r in rels if not cb.sortie_de_build(r)]
+        if not rels:
+            return
         for rel in rels:
             if self.lire([rel], commit)[rel] is None:
                 self._git("rm", "-q", "-f", "--", rel)
