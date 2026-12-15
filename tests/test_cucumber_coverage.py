@@ -197,3 +197,22 @@ def test_lot_block_asks_partial_tasks_to_test_the_effect():
     assert "Comportements Studio à couvrir (2 écran(s), 2 bouton(s)" in block
     assert "ajouté — écran « ERREUR » (élément erreur)" in block
     assert "TÂCHE PARTIELLE" not in ct.lot_block([spec])
+
+
+def test_renamed_scenario_takes_the_result_of_its_new_title(client):
+    # Lot : « r1 » écrit pour sp-r, renommé depuis en « r1 bis » ; « autre » attribué à sp-s dans la même feature
+    _feature(client, F + "r.feature", "Feature: R\n\n  Scenario: r1 bis\n    Given x\n\n"
+                                      "  Scenario: autre\n    Given y\n")
+    _import(client, 1, {F + "r.feature::r1 bis": {"statut": "passe"},
+                        F + "r.feature::autre": {"statut": "echoue", "nature": "assertion", "message": "non"}})
+    inventory = {"specifiques": [_spec("sp-r"), _spec("sp-s"), _spec("sp-t")]}
+    state = {"lots": [{"numero": 1, "ids": ["sp-r", "sp-s", "sp-t"], "resultats": [
+        {"id": "sp-r", "statut": "couvert", "scenarios": [_scenario("r1", "r.feature")]},
+        {"id": "sp-s", "statut": "couvert", "scenarios": [_scenario("autre", "r.feature")]},
+        # Feature absente du worktree : titre enregistré conservé, jamais exécuté
+        {"id": "sp-t", "statut": "couvert", "scenarios": [_scenario("t1", "t.feature")]}]}]}
+    rows = {r["id"]: r for r in cov.coverage_rows(client, inventory, state)}
+    assert [s["id"] for s in rows["sp-r"]["scenarios"]] == [F + "r.feature::r1 bis"]
+    assert rows["sp-r"]["etat"] == "vert"
+    assert rows["sp-s"]["etat"] == "echec"
+    assert rows["sp-t"]["etat"] == "non_execute"
