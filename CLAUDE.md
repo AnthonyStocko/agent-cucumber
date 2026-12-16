@@ -211,3 +211,15 @@ modifications : `CUCUMBER_VERSION_VALIDEE=0` rétablit alors l'arbitrage par le 
 - **Zones exclues du réapprovisionnement** (`cucumber_test_selection`) : écartées des réserves proposées, mais la
   consigne précise qu'elles conviennent aux scénarios sans réapprovisionnement et qu'un emplacement d'un run vert
   est gardé (lot 46 : réserve FAT d'un déplacement d'UM remplacée par une réserve ALS sans destination).
+
+## 10. Spécifiques absents du code testé (décision du 16 décembre 2026)
+
+La recopie autonome (§ 8) ramène le Studio de la base du client, parfois en avance sur l'application testée. Cas
+d'origine : application 1.9.0, processus de création de vague passé en v3 avec une action livrée en 1.10.0 →
+DEPENDENCY_MISSING, 35 échecs sur 60 au run suivant la recopie.
+
+- **Mise de côté** (`cucumber_hors_version`, appelé par `RunGuard.prepare` après chaque restauration ou recopie) : un
+  processus qui appelle un composant du client absent du `bundle.list` de la version testée revient, dans la copie
+  de test seulement, à sa dernière version valide. Aucun test n'est désactivé. `CUCUMBER_HORS_VERSION=0` désactive.
+- **Levée** : automatique quand la version testée contient le composant.
+- **Limite** : processus Studio seulement ; le code Java postérieur à la version testée n'est pas concerné.

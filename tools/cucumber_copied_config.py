@@ -682,6 +682,7 @@ class RunGuard:
             self.info.update(restauration=True, restauration_date=self.ref.get("date", ""))
             self.log(f"[CONFIG COPIÉE] Copie du {self.ref.get('date', '?')[:16]} refaite à l'instant dans "
                      f"{self.schema} : aucune restauration avant le run.")
+            self._set_aside()
             if self.on_ready:
                 try:
                     self.on_ready()
@@ -708,12 +709,25 @@ class RunGuard:
         self.log(f"[CONFIG COPIÉE] Copie de référence du {self.ref.get('date', '?')[:16]} "
                  + (f"prise dans la réserve {entry['permutation']}" if entry.get("permutation") else "restaurée")
                  + f" dans {self.schema} ({entry.get('duree_s', '?')} s).")
+        self._set_aside()
         if self.on_ready:
             try:
                 self.on_ready()
             except Exception as e:  # noqa: BLE001 - relevé d'avant run impossible : signalé par la preuve
                 self.log(f"[CONFIG COPIÉE] ⚠️ Relevé avant le run impossible : {str(e)[:200]}")
         return ""
+
+    def _set_aside(self) -> None:
+        """Processus Studio en avance sur l'application testée ramenés à leur version précédente (copie seule)."""
+        from tools import cucumber_hors_version
+        try:
+            moves = cucumber_hors_version.set_aside(self.client, self.profile, self.schema,
+                                                    lambda m: self.log(f"[CONFIG COPIÉE] {m}"))
+        except Exception as e:  # noqa: BLE001 - le run reste possible : signalé, l'échec éventuel le montrera
+            self.log(f"[CONFIG COPIÉE] ⚠️ Spécifiques hors version non mis de côté : {str(e)[:200]}")
+            return
+        if moves:
+            self.info["hors_version"] = [f"{m['nom']} v{m['de']} → v{m['vers']}" for m in moves]
 
     def check(self, build_url: str) -> str:
         """'' si le run utilise le schéma copié ; sinon le build est arrêté et le message est renvoyé."""
@@ -775,6 +789,8 @@ def bilan_line(info: dict) -> str:
     verified = info.get("schema_verifie") or "non vérifié"
     restored = "restauration faite" if info.get("restauration") else "restauration non faite"
     return (f"Mode {info.get('mode', MODE)} — référence du {when}, schéma vérifié : {verified}, {restored}"
+            + (f", hors version testée mis de côté : {', '.join(info['hors_version'])}"
+               if info.get("hors_version") else "")
             + (f" — {info['arret']}" if info.get("arret") else ""))
 
 
