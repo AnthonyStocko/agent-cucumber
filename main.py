@@ -81,7 +81,7 @@ from agent_socle import (bitbucket_std,
     skills)
 from agent_socle.jira_cli import attach_files, create_or_get_issue
 from tools import cucumber_java21, cucumber_repo_setup, cucumber_simple, cucumber_simple_init
-from tools import cucumber_agent_defects, cucumber_boucle_run, cucumber_configuration, cucumber_working_memory, cucumber_data_isolation
+from tools import cucumber_agent_defects, cucumber_boucle_run, cucumber_une_par_une, cucumber_configuration, cucumber_working_memory, cucumber_data_isolation
 from agent_socle import jira_guard, odatio_docs
 from agent_socle.chemins import DATA_DIR
 # Dossier des modules du socle (CLI lancées par Claude : db_tools, bitbucket_code, groundcover_tools…)
@@ -460,6 +460,8 @@ def main():
     parser.add_argument("--resume", action="store_true", help="generate-cucumber-client : reprend les lots non terminés de la dernière génération")
     parser.add_argument("--reprise", action="store_true", help="generate-cucumber-client : relance --specifics déjà générés en reprenant leur test existant (vérification puis correction, jamais régénéré) ; un test déjà vert n'est pas relancé ; un spécifique sans test est généré en complément")
     parser.add_argument("--complete", action="store_true", help="generate-cucumber-client : complète la dernière génération (worktree et lots conservés) par de nouveaux lots pour --specifics, à défaut pour les spécifiques non couverts faute de step, d'endpoint, d'interaction ou de vérification")
+    parser.add_argument("--taille-lot", type=int, default=0, help="generate-cucumber-client : nombre de spécifiques par lot pour cette exécution (0 = CUCUMBER_BATCH_SIZE, 3 par défaut)")
+    parser.add_argument("--une-par-une", action="store_true", help="generate-cucumber-client : tâches de --specifics testées une par une (une exécution et un lot d'une seule tâche chacune, risque élevé d'abord ; tâches vertes, non testables, sans objet ou couvertes par une autre écartées), arrêt propre après la tâche en cours (onglet simplifié, « Tester tâche par tâche »)")
     parser.add_argument("--max-lots", type=int, default=0, help="generate-cucumber-client : nombre maximal de lots traités par cette exécution (0 = tous), les suivants restent à reprendre")
     parser.add_argument("--inventory-only", action="store_true", help="generate-cucumber-client : pré-calculs seuls (inventaire, catalogues, couverture), sans appel à Claude")
     parser.add_argument("--init-only", action="store_true", help="generate-cucumber-client : lot d'initialisation des données, en patch séparé, selon l'état détecté de l'init : absente, copie des Init_<MODULE> du Cucumber Standard pour ses modules ; incomplète, compléments seuls dans une nouvelle feature (jamais de réécriture ni de fichier protégé modifié) ; complète, rien. Sans appel à Claude, sauf steps du projet à écrire")
@@ -542,6 +544,9 @@ def main():
                   f"{os.environ[cucumber_configuration.FILTER_ENV]}.")
         args.project = args.project or args.client_name.upper()
         args.generate_cucumber = True
+        if args.une_par_une:
+            # La série ne prend pas le verrou du client : chacune de ses exécutions (une par tâche) le prend
+            sys.exit(cucumber_une_par_une.main(args))
         if args.boucle_correction:
             # La boucle ne prend pas le verrou du client : chacune de ses étapes est un processus main.py qui le prend
             sys.exit(cucumber_boucle_run.main(args))
@@ -3502,6 +3507,11 @@ def fix_init_jobs(args, numero: int, cucumber_repo_dir: str, client_root: str, s
     return 0
 
 
+def _batch_size(args) -> int:
+    """Spécifiques par lot : --taille-lot de cette exécution (série tâche par tâche : 1), sinon CUCUMBER_BATCH_SIZE."""
+    return max(1, int(getattr(args, "taille_lot", 0) or 0) or _env_int("CUCUMBER_BATCH_SIZE", 3))
+
+
 def apply_excluded_modules(client: str, value) -> set:
     """
     Modules exclus du périmètre testé au démarrage : `value` (--modules-exclus, transmis par l'IHM) enregistré dans
@@ -6411,7 +6421,7 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             print(f"[CUCUMBER] Reprise du test existant : lot(s) {', '.join(map(str, marked['reprises']))} "
                   f"(vérification puis correction, aucune régénération).")
         if marked["absents"]:
-            added = cucumber_tools.add_completion_lots(state, marked["absents"], _env_int("CUCUMBER_BATCH_SIZE", 3),
+            added = cucumber_tools.add_completion_lots(state, marked["absents"], _batch_size(args),
                                                        specifics)
             print(f"[CUCUMBER] Sans test écrit, générés en complément : {', '.join(marked['absents'])} (lot(s) "
                   f"{', '.join(str(lot['numero']) for lot in added)}).")
@@ -6475,7 +6485,7 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             print("[CUCUMBER] Aucun spécifique à confier à un lot Claude.")
             return 0
         if wanted:
-            new_lots = cucumber_tools.add_completion_lots(state, wanted, _env_int("CUCUMBER_BATCH_SIZE", 3),
+            new_lots = cucumber_tools.add_completion_lots(state, wanted, _batch_size(args),
                                                           specifics)
             others = len(cucumber_tools.pending_lots(state)) - len(new_lots)
             print(f"[CUCUMBER] Complément : lot(s) {new_lots[0]['numero']} à {new_lots[-1]['numero']} ajouté(s), "
@@ -6504,7 +6514,7 @@ def run_cucumber_client(args, work_key: str, local_client_repo: str, local_std_r
             print(f"[CUCUMBER] Tri sans appel Claude : {indirect} couvert(s) indirectement (listener / événement "
                   f"sans logique propre), {len(sorted_out) - indirect} technique(s) non couvert(s).")
         # Lots regroupés par test Standard principal puis par domaine ; libellés réunis en un seul lot
-        lots = cucumber_tools.make_lots(remaining, _env_int("CUCUMBER_BATCH_SIZE", 3), specifics)
+        lots = cucumber_tools.make_lots(remaining, _batch_size(args), specifics)
         if sorted_out:
             lots.append(cucumber_tools.presort_lot(sorted_out, len(lots) + 1))
         state = {"client": client, "debut": datetime.now().isoformat(timespec="seconds"), "base": base,

@@ -43,7 +43,7 @@ from tools import (cucumber_a_revoir,
     cucumber_verify)
 from agent_socle import jenkins_tools, knowledge_tools, taches
 from agent_socle.jira_tools import get_jira_issue_summary
-from tools import cucumber_overview, cucumber_set_aside, db_restore
+from tools import cucumber_overview, cucumber_set_aside, cucumber_une_par_une, db_restore
 # Lancement de main.py et journal : socle (commun aux IHM des agents)
 from agent_socle.ihm import interruption_cause, journal_phrases, render_technical_journal, run_main_step
 from tools import cucumber_env_diagnosis, cucumber_copied_config, cucumber_configuration
@@ -1545,7 +1545,8 @@ def render_simple_tests(ctx: dict, step: dict) -> None:
     if cost:
         st.caption(f"Déjà dépensé pour ces fonctionnalités : {cost:.2f} $. Générées une par une depuis la branche "
                    f"{branch or 'de la version'} ; un test existant est corrigé, jamais réécrit.")
-    running = bool(cucumber_lock.holder(ctx["client"]))
+    series = cucumber_une_par_une.running(ctx["client"])
+    running = bool(cucumber_lock.holder(ctx["client"]) or series)
     if st.button(f"Générer et vérifier les tests ({len(chosen)})" if chosen else "Générer et vérifier les tests",
                  type="primary", icon=":material/play_arrow:",
                  help="Un run est déjà en cours (bandeau en haut de la page)." if running else
@@ -1606,6 +1607,72 @@ def render_simple_tests(ctx: dict, step: dict) -> None:
         st.session_state[f"cs_last_message_{ctx['client']}"] = (
             f"{green}/{len(lines)} fonctionnalité(s) verte(s). " + " ".join(
                 f"{'✅' if line['vert'] else '⚠️'} {line['libelle']} : {line['resultat']}" for line in lines))
+        st.rerun()
+    render_task_by_task(ctx, chosen, step["etat"] == "bloquee" or not branch or renew, branch, series)
+
+
+def render_task_by_task(ctx: dict, chosen: list, disabled: bool, branch: str, series: dict) -> None:
+    """
+    « Tester tâche par tâche » : les lignes cochées (un ticket peut regrouper beaucoup de tâches) découpées en
+    tâches, chacune générée et vérifiée seule (un lot d'une tâche), risque élevé d'abord, dans un processus détaché
+    (main.py --une-par-une) qui continue page fermée ; arrêt propre après la tâche en cours.
+    """
+    client = ctx["client"]
+    if series:
+        st.info(f"Tâche par tâche en cours : {cucumber_une_par_une.progress_line(series)}.",
+                icon=":material/hourglass_top:")
+        if cucumber_une_par_une.stop_requested(client):
+            st.caption("Arrêt demandé : la série s'arrêtera après la tâche en cours.")
+        elif st.button("Arrêter après la tâche en cours", icon=":material/stop_circle:", key=f"cs_series_stop_{client}"):
+            cucumber_une_par_une.request_stop(client)
+            st.rerun()
+        return
+    last = cucumber_une_par_une.load_progress(client)
+    if last.get("fin") and last.get("resume"):
+        st.caption(f"Dernière série tâche par tâche ({last['fin'][8:10]}/{last['fin'][5:7]}) : {last['resume']}")
+    if not chosen:
+        return
+    ids = cucumber_une_par_une.split_ids(chosen)
+    plan = cucumber_une_par_une.queue_for(client, ids)
+    pending = cucumber_une_par_une.other_pending_lots(cucumber_tools.load_state(client), ids)
+    count = len(plan["taches"])
+    skipped = plan["ecartees"]
+    st.caption(f"Tâche par tâche : {count} tâche(s) à tester une par une (un lot chacune, risque élevé d'abord)"
+               + (f" · {len(skipped)} écartée(s)" if skipped else "") + ".")
+    if skipped:
+        with st.expander(f"Tâches écartées ({len(skipped)})"):
+            for item in skipped:
+                st.markdown(f"- **{item['tache']}** (`{item['id']}`) : {item['raison']}")
+    if pending:
+        st.warning(f"Lot(s) non terminé(s) d'autres tâches : {', '.join(map(str, pending))}. Chaque exécution les "
+                   f"reprendrait aussi (quota consommé pour rien) : terminez-les ou excluez-les d'abord.",
+                   icon=":material/warning:")
+    running = bool(cucumber_lock.holder(client))
+    if st.button(f"Tester tâche par tâche ({count})", icon=":material/format_list_numbered:",
+                 key=f"cs_series_{client}", disabled=disabled or running or not count or bool(pending),
+                 help="Un run est déjà en cours." if running else
+                 "Décochez « Nouvelle génération » : la série reprend ou complète les tests existants." if disabled
+                 else None):
+        no_init = [] if cucumber_simple.init_enabled(cucumber_tools.load_state(client).get("simple") or {}) \
+            else ["--no-init"]
+        started = datetime.now()
+        with st.status(f"Tâche par tâche : {count} tâche(s)", expanded=True) as box:
+            st.caption("Plusieurs heures selon les runs Jenkins. Fermer la page n'arrête pas la série ; « Arrêter "
+                       "après la tâche en cours » reste disponible ici.")
+            live = st.empty()
+
+            def show(line: str) -> None:
+                text = line.strip().strip("=").strip()
+                if text:
+                    minutes = int((datetime.now() - started).total_seconds() // 60)
+                    live.markdown(f"`{minutes} min` — {text[:220]}")
+
+            code = run_main_step(ctx["cmd"] + ["--cucumber-base-branch", branch, "--specifics", ",".join(ids),
+                                               "--une-par-une"] + no_init, on_line=show)
+            box.update(label="Série terminée" if code == 0 else f"Série terminée avec des tâches à revoir (code {code})",
+                       state="complete" if code == 0 else "error", expanded=False)
+        summary = cucumber_une_par_une.load_progress(client).get("resume") or f"code {code}"
+        st.session_state[f"cs_last_message_{client}"] = summary
         st.rerun()
 
 
