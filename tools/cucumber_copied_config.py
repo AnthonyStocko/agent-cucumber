@@ -2,6 +2,11 @@
 Mode « configuration copiée, sans purge » (option du profil client, désactivée par défaut) : les tests tournent dans
 la configuration réelle du client, copiée de sa base dans le schéma de test des runs Jenkins.
 
+DÉPRÉCIÉ (décision du 18 décembre 2026, CLAUDE.md § 11) : les applications sont testées AVANT leur installation chez
+le client, il n'existe donc pas de base client à copier. Le mode par défaut est l'init standard (Standard + clear du
+client, puis configuration et processus Studio du client créés par l'init). Ce mode reste en place pour les clients
+qui l'ont activé, le temps de les repasser en init standard ; il n'est plus à proposer pour un nouveau client.
+
 Faits sur le job des runs (Jenkinsfile CUCUMBER_CUSTOMER) qui fondent ce mode :
 - aucun paramètre ne choisit le slot : `lock(label: 'CUCUMBER_CUSTOMER', quantity: 1)` prend une ressource libre,
   le slot N est le suffixe de son nom et le schéma de l'application et des tests est <préfixe>_N ;
@@ -38,6 +43,8 @@ SCHEMA_FIELD = "schema_copie"
 REFERENCE_KEY = "reference_copie"
 LABEL = "Configuration copiée, sans purge"
 WARNING = "Les runs ne repartent pas d'un état propre : la copie est restaurée avant chaque run de vérification."
+DEPRECATED = ("Mode déprécié : les applications sont testées avant leur installation chez le client, sans base client "
+              "à copier. Le mode par défaut est l'init standard (option décochée) ; décochez-la pour y repasser.")
 MARKER = "CONFIG-COPIEE:"
 MODE = "configuration copiée"
 # Codes de référence lus dans la copie : catégorie -> (table, colonne) du schéma de l'application, surchargeable par

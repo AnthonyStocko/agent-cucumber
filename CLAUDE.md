@@ -164,7 +164,7 @@ jamais promue (règle « moins d'échecs »).
   scénario, paramétrage modifié, codes numériques) n'est vue qu'au run complet groupé ; la preuve de nettoyage
   (second run sans restauration) en couvre une partie.
 
-## 8. Recopie autonome de la copie de référence (décision du 9 décembre 2026)
+## 8. Recopie autonome de la copie de référence (décision du 9 décembre 2026 ; mode copie seulement, déprécié : § 11)
 
 L'agent décide seul de refaire la copie de référence (mode configuration copiée) : aucune validation humaine, aucune
 attente d'un tiers (fin d'un paramétrage).
@@ -181,7 +181,7 @@ attente d'un tiers (fin d'un paramétrage).
   copie, utilisé par une règle déjà copiée → ~20 scénarios rouges sans invalidation.
 - **IHM** : une copie périmée que l'agent sait refaire ne bloque pas les étapes 4 et 5 (`states`, clé `auto`).
 
-## 9. Version validée : tests verts d'abord, le reste au rapport (décision du 9 décembre 2026)
+## 9. Version validée : tests verts d'abord, le reste au rapport (décision du 9 décembre 2026 ; à revoir : § 11)
 
 La version testée est en service chez le client et tous ses processus fonctionnent. Les 3 runs complets des 8 et
 9 décembre (canson, builds 742, 743, 751 : imports 76 à 78) gardaient 24-25 rouges pendant que les générations
@@ -213,7 +213,7 @@ modifications : `CUCUMBER_VERSION_VALIDEE=0` rétablit alors l'arbitrage par le 
   consigne précise qu'elles conviennent aux scénarios sans réapprovisionnement et qu'un emplacement d'un run vert
   est gardé (lot 46 : réserve FAT d'un déplacement d'UM remplacée par une réserve ALS sans destination).
 
-## 10. Spécifiques absents du code testé (décision du 16 décembre 2026)
+## 10. Spécifiques absents du code testé (décision du 16 décembre 2026 ; mode copie seulement : § 11)
 
 La recopie autonome (§ 8) ramène le Studio de la base du client, parfois en avance sur l'application testée. Cas
 d'origine : application 1.9.0, processus de création de vague passé en v3 avec une action livrée en 1.10.0 →
@@ -224,3 +224,29 @@ DEPENDENCY_MISSING, 35 échecs sur 60 au run suivant la recopie.
   de test seulement, à sa dernière version valide. Aucun test n'est désactivé. `CUCUMBER_HORS_VERSION=0` désactive.
 - **Levée** : automatique quand la version testée contient le composant.
 - **Limite** : processus Studio seulement ; le code Java postérieur à la version testée n'est pas concerné.
+
+## 11. Init standard par défaut, sans base client (décision du 18 décembre 2026)
+
+Les applications sont testées AVANT leur installation chez le client : il n'existe pas de base client à copier. Le
+mode « configuration copiée » (`config_copiee`, §§ 8 et 10) est déprécié ; il reste actif pour les clients qui l'ont
+coché, le temps de les repasser en init standard (option décochée dans le projet, puis init relancée).
+
+Cible :
+1. init standard du Cucumber (Standard + clear du client, `run_simple_init`) ;
+2. dans la feature d'init du client : processus Studio du dépôt `<client>/studio` (`export.metadata`, un dossier par
+   composant) et configuration dont ils dépendent ;
+3. génération des tests de la tâche sélectionnée sur ces seules données.
+
+Décisions de l'étape 0 :
+- **Configuration sans définition dans les dépôts** (documents et échanges d'édition, champs personnalisés,
+  partenaires, paramètres, tâches planifiées : n'existent qu'en base) : créée par des steps idempotents « INIT- »
+  dans la feature d'init du client, déduits de ce que les XML Studio exigent ; aucune valeur inventée, ce qui ne peut
+  être déduit va au rapport. Pas d'extraction depuis une base.
+- **Déploiement Studio** : par l'endpoint REST d'import du Studio, à faire confirmer (absent du poste). L'API Java
+  `CustomProcessService.importCustomProcess` refuse un composant dont une dépendance (`action-ref`, `process-ref`,
+  `execution-event-ref`) ou le Standard d'origine (`originKey`) n'est pas installé : ordre imposé (configuration →
+  règles → processus appelés → processus appelants → listeners). Pas d'insertion SQL dans les tables `kis_custom_*`.
+  Rien n'est codé sur l'import Studio tant que l'endpoint n'est pas confirmé.
+- **Prémisses à revoir hors mode copie** : `validated_version` (§ 9, « version en service chez le client »),
+  axe « cas réel » de `cucumber_business_rules`, remèdes « corriger la copie » de `cucumber_anticipation_config`,
+  `align_studio_on_database` (le dépôt fera foi, contrôle « importé = dépôt » après l'init).

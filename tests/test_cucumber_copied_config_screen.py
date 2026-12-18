@@ -41,13 +41,14 @@ def run_app() -> AppTest:
 
 def texts(at: AppTest) -> str:
     return " ".join([m.value for m in at.markdown] + [c.value for c in at.caption] + [w.value for w in at.warning]
-                    + [b.label for b in at.button] + [c.label for c in at.checkbox])
+                    + [i.value for i in at.info] + [b.label for b in at.button] + [c.label for c in at.checkbox])
 
 
 def test_option_off_by_default_and_step_3_optional(screen):
     at = run_app()
     assert any(c.label == cc.LABEL and not c.value for c in at.checkbox)
     assert cc.WARNING not in texts(at)
+    assert cc.DEPRECATED not in texts(at)
     assert "Recopier la configuration du client (essais locaux)" in texts(at)
 
 
@@ -56,6 +57,7 @@ def test_option_on_shows_warning_and_requires_the_reference(screen):
     at = run_app()
     page = texts(at)
     assert cc.WARNING in page
+    assert cc.DEPRECATED in page
     assert "Copier la configuration du client (référence des runs)" in page
     assert "aucune copie de référence" in page
     assert "4. Initialisation — bloquée" in page
