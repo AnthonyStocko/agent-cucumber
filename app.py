@@ -1303,7 +1303,8 @@ def render_simple_project(ctx: dict, step: dict) -> None:
 
 
 def render_copied_config_option(ctx: dict) -> None:
-    """Option du profil client « Configuration copiée, sans purge » (désactivée par défaut) et son schéma de test."""
+    """Option du profil client « Configuration copiée, sans purge » (désactivée par défaut, dépréciée : init standard
+    par défaut, CLAUDE.md § 11) et son schéma de test."""
     client = ctx["client"]
     profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(client))
     enabled = cucumber_copied_config.active(profile)
@@ -1313,6 +1314,7 @@ def render_copied_config_option(ctx: dict) -> None:
                               "initialisation globale.")
     if wanted:
         st.warning(cucumber_copied_config.WARNING, icon=":material/warning:")
+        st.info(cucumber_copied_config.DEPRECATED, icon=":material/info:")
     schema = st.text_input("Schéma de test des runs (configuration copiée)",
                            value=profile.get(cucumber_copied_config.SCHEMA_FIELD) or "", key=f"cs_copied_schema_{client}",
                            disabled=not wanted,

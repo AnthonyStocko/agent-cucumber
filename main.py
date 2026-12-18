@@ -5554,7 +5554,9 @@ def run_simple_init(client: str, client_root: str, cucumber_std_dir: str, std_ro
         detail["echec_fichiers_standard"] = last["detail"]["echec_fichiers_standard"]
     copied = cucumber_copied_config.active(profile)
     if copied:
-        # Configuration copiée : aucune purge ni clear ; la copie de référence doit être valide avant tout run
+        # Configuration copiée (mode déprécié, CLAUDE.md § 11) : aucune purge ni clear ; la copie de référence doit être
+        # valide avant tout run
+        print(f"[CONFIG COPIÉE] ⚠️ {cucumber_copied_config.DEPRECATED}")
         if cucumber_copied_config.check_source_version(client, profile, force=True):
             profile = cucumber_profile.effective_profile(cucumber_profile.load_profile(client))
         problem = cucumber_copied_config.reference_problem(profile)
