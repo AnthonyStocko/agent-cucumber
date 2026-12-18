@@ -244,6 +244,25 @@ def active(profile: dict) -> bool:
     return value is True or str(value).strip().lower() in ("1", "true", "oui", "vrai")
 
 
+# Mode « standard + import » (option inactive, CLAUDE.md § 11) : réglages dont le défaut supposait une base client
+# réelle. Appliqués seulement quand ils ne sont pas renseignés (.env, manager) : un réglage explicite l'emporte.
+STANDARD_MODE_DEFAULTS = {
+    "CUCUMBER_VERSION_VALIDEE": "0",   # pas de « version en service chez le client » : arbitrage par le ticket
+    "CUCUMBER_STUDIO_FROM_DB": "0",    # le dépôt studio fait foi (importé par l'init), pas la base des tests
+}
+
+
+def apply_mode_defaults(profile: dict, environ=None) -> dict:
+    """Défauts du mode « standard + import » posés dans l'environnement du processus (et de ses sous-processus) ;
+    rien en configuration copiée. Renvoie les réglages posés."""
+    environ = os.environ if environ is None else environ
+    if active(profile):
+        return {}
+    applied = {k: v for k, v in STANDARD_MODE_DEFAULTS.items() if not str(environ.get(k, "")).strip()}
+    environ.update(applied)
+    return applied
+
+
 def test_schema(profile: dict) -> str:
     """Schéma de test des runs Jenkins visé par la copie : champ du profil, à défaut CUCUMBER_DB_SCHEMA."""
     return ((profile or {}).get(SCHEMA_FIELD) or os.getenv("CUCUMBER_DB_SCHEMA", "")).strip()

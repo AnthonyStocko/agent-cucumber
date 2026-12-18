@@ -3,8 +3,8 @@ Initialisation Cucumber du client et données qu'elle crée, en Python seul (0 t
 
 Les tests générés s'exécutent après l'initialisation du client (feature taguée @INIT_*, dossier 0x-Contexte), qui
 purge l'environnement puis intègre ses fichiers de données (xlsm/xlsx, CSV, XML) et ses tables de steps. Ce module
-la détecte, extrait les codes de référence qu'elle crée (sites, donneurs d'ordres, secteurs, zones, emplacements)
-et les écrit dans .tmp/cucumber/<client>/init_client.json. Un fichier illisible est ignoré avec un avertissement.
+la détecte, extrait les codes de référence qu'elle crée (sites, donneurs d'ordres, secteurs, zones, emplacements ;
+configuration et composants Studio du client importés par le bloc de cucumber_init_studio) et les écrit dans .tmp/cucumber/<client>/init_client.json. Un fichier illisible est ignoré avec un avertissement.
 """
 import csv
 import io
@@ -239,6 +239,21 @@ def step_codes(text: str) -> dict:
     return codes
 
 
+def studio_codes(text: str) -> dict:
+    """Codes de configuration et composants Studio créés par le bloc de cucumber_init_studio (lignes actives)."""
+    from tools.cucumber_init_studio import created_codes
+    return created_codes(text)
+
+
+def category_label(category: str) -> str:
+    """Libellé d'une catégorie de codes : LABELS, « config:<catégorie> » du bloc Studio, processus importés."""
+    if category in LABELS:
+        return LABELS[category]
+    if category.startswith("config:"):
+        return category.split(":", 1)[1]
+    return "composants Studio importés" if category == "processus_studio" else category
+
+
 def merge_codes(*sources: dict) -> dict:
     merged = {}
     for source in sources:
@@ -263,7 +278,7 @@ def client_init(worktree: str, client_name: str, init_tags: str = "") -> dict:
         files = init_data_files(rel, text, present)
         features.append({"chemin": rel, "tags": sorted(feature_tags(text)), "steps": step_lines(text)[:40],
                          "fichiers": files})
-        codes = merge_codes(codes, file_codes(worktree, files, warnings), step_codes(text))
+        codes = merge_codes(codes, file_codes(worktree, files, warnings), step_codes(text), studio_codes(text))
     result = {"features": features, "codes": {k: sorted(v) for k, v in codes.items()}, "avertissements": warnings}
     _write_json(init_path(client_name), result)
     return result
@@ -280,8 +295,10 @@ def init_block(init: dict, clear_name: str, max_codes: int = MAX_PROMPT_CODES) -
         return ("- Initialisation du client : aucune feature d'initialisation détectée dans le dépôt client ; crée "
                 "toute donnée de référence utilisée dans le Background de la feature.")
     parts = []
-    for category, label in LABELS.items():
-        values = (init.get("codes") or {}).get(category) or []
+    codes = init.get("codes") or {}
+    for category in list(LABELS) + sorted(c for c in codes if c not in LABELS):
+        label = category_label(category)
+        values = codes.get(category) or []
         if values:
             shown = ", ".join(values[:max_codes]) + (f", … ({len(values) - max_codes} autres)"
                                                      if len(values) > max_codes else "")

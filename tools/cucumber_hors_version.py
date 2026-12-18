@@ -14,6 +14,10 @@ DEPENDENCY_MISSING au démarrage et tous les tests qui l'utilisent échouent.
 
 Écriture dans le seul schéma de test, refaite après chaque restauration ; la base du client et l'instantané de
 référence ne sont jamais modifiés. CUCUMBER_HORS_VERSION=0 désactive.
+
+Mode « standard + import » (défaut, CLAUDE.md § 11) : aucune copie, donc rien à mettre de côté ici ; la même règle
+(missing_components) écarte avant import les composants du dépôt studio qui appellent un composant absent
+(cucumber_init_studio).
 """
 import os
 import re

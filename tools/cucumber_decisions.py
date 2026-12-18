@@ -92,7 +92,8 @@ def validated_version() -> bool:
     test, réalignée sans décision humaine, même quand le ticket Jira dit autre chose ou n'existe pas ; l'écart et tout
     ce que l'agent juge à corriger hors du test vont au rapport, sans garder le scénario rouge. Exception : un attendu
     réaligné sur un écran ou un message d'erreur (paramétrage absent de la copie) n'est jamais appliqué. 0 : arbitrage
-    par le ticket comme avant (versions avec des modifications pas encore validées).
+    par le ticket comme avant (versions avec des modifications pas encore validées). Défaut 0 en mode « standard +
+    import » (aucune version en service : cucumber_copied_config.apply_mode_defaults, CLAUDE.md § 11).
     """
     return os.getenv("CUCUMBER_VERSION_VALIDEE", "1").strip() != "0"
 
@@ -103,7 +104,7 @@ VALIDATED_RULE = (
     "à laisser rouge : rends le scénario VERT sur le comportement réel. Un attendu qui contredit le code ou le ticket "
     "se réaligne sur le comportement observé (« # Réaligné sur le code : <fichier> ») et l'écart va dans « constats » "
     "(type « ecart_spec_code », il sera au rapport). N'aligne JAMAIS un attendu sur un écran ou un message d'erreur "
-    "(« ERROR », « aucun échange configuré », exception) : une erreur vient d'un prérequis absent de la copie de test "
+    "(« ERROR », « aucun échange configuré », exception) : une erreur vient d'un prérequis absent de la base de test "
     "(échange désactivé, paramétrage, stock, zone exclue) — crée ce prérequis dans le scénario (Given, endpoint REST "
     "du Standard) ou choisis d'autres données réelles ; si c'est impossible, décris-le dans « constats » avec la "
     "correction à faire (il sera au rapport « À corriger »). « defaut_code_prouve » ne s'emploie que si le parcours "

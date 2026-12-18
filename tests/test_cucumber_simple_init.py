@@ -704,3 +704,58 @@ def test_profile_redetection_keeps_the_authorised_cucumber_repo(init_workspace, 
     monkeypatch.setattr(cp, "repo_profile", lambda *a, **k: {})
     cp.refresh_profile(CLIENT, "/inexistant", "HEAD", "")
     assert cp.load_profile(CLIENT)["detecte"]["cucumber_repo_url"] == "https://git.example/scm/cli/clientx-cucumber.git"
+
+
+# ---------------------------------------------------------------------------
+# Mode « standard + import » : processus Studio et configuration du client dans la feature d'init (CLAUDE.md § 11)
+# ---------------------------------------------------------------------------
+
+STUDIO_XML = ('<?xml version="1.0"?>\n<process-definition>\n'
+              '  <variable name="d" init="$RefReportDocs.findByNaturalId(&quot;DOC_A&quot;)"/>\n'
+              '  <action-ref key="a-sis/util-action-noop" id="n"/>\n</process-definition>\n')
+STUDIO_JAVA = ("package cucumber.features.clientx;\npublic class InitClientxStudioSteps {\n"
+               "    @Given(\"INIT- Clientx configuration document d'édition {string}\")\n"
+               "    public void doc(String code) { if (docs.findByCode(code) == null) { docs.create(code); } }\n}\n")
+
+
+def test_studio_components_and_configuration_imported_by_the_init(init_workspace, main_module, monkeypatch):
+    from tools import cucumber_init_studio as cis
+    w = init_workspace
+    studio = os.path.join(w["root"], "studio")
+    os.makedirs(studio)
+    git(studio, "init", "-q", "-b", "integration")
+    git(studio, "config", "user.email", "t@example.com")
+    git(studio, "config", "user.name", "t")
+    write(os.path.join(studio, "export.metadata"), json.dumps({"owner": CLIENT, "customComponents": [
+        {"componentName": "spec-wms-x-process-a", "customKind": "NEW_COMPONENT", "type": "process"}]}))
+    write(os.path.join(studio, "spec-wms-x-process-a", "customized.xml"), STUDIO_XML)
+    git(studio, "add", "-A")
+    git(studio, "commit", "-qm", "studio")
+    monkeypatch.setattr(ct, "client_ref", lambda repo: "HEAD")
+    monkeypatch.delenv("CUCUMBER_STUDIO_IMPORT_ENDPOINT", raising=False)
+    monkeypatch.delenv("CUCUMBER_INIT_STUDIO", raising=False)
+    written = []
+    helpers = {"clear": lambda: STANDARD_CLEAR, "compile": lambda wt: {"ok": True, "erreurs": []}, "push": _push,
+               "std_files": STD_FILES_STEP,
+               "studio_java": lambda wt, plan, expected: written.append(expected) or {
+                   "chemin": cis.java_path(CLIENT), "texte": STUDIO_JAVA, "restantes": []},
+               "run": lambda profile, worktree: {"ok": True, "message": "OK", "build": "b1"}}
+    call = lambda action: main_module.run_simple_init(CLIENT, w["root"], w["std"], None, "26.22", action,  # noqa: E731
+                                                      helpers)
+    assert call("verifier") == 0
+    record = _init_record()
+    # L'init du Standard ne peut plus être lancée telle quelle : copie adaptée qui reçoit le bloc Studio
+    diff = record["detail"]["plan"]["diff"]
+    assert cis.BEGIN in diff
+    assert "And INIT- Clientx configuration document d'édition \"DOC_A\"" in diff
+    assert f"# {cis.TODO_STUDIO} process {CLIENT}/spec-wms-x-process-a" in diff     # endpoint non confirmé
+    assert "InitClientxStudioSteps.java" in diff
+    assert written == [["INIT- Clientx configuration document d'édition {string}"]]
+    assert {f["sujet"] for f in record["detail"]["studio"]} == {f"{CLIENT}/spec-wms-x-process-a"}
+    assert ct.load_state(CLIENT)["init_studio"]["constats"]
+    assert call("appliquer") == 0
+    feature = git(w["origin"], "show", f"{AGENT_BRANCH}:src/test/resources/cucumber/features/{CLIENT}/01-Contexte/WMS/"
+                                       f"01-Initialisation.feature")
+    assert feature.count(cis.BEGIN) == 1
+    # Seconde passe : plus rien à changer (lignes idempotentes, aucun doublon)
+    assert call("verifier") == 0 and _init_record()["detail"]["plan"]["action"] == "lancer"

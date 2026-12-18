@@ -15,6 +15,16 @@ Code repris tel quel d'agent-scrum-master (phase 6 du découpage) ; `main.py` et
 Point d'entrée : le manager redirige vers cette IHM (8507). Lancée depuis ce dépôt, elle se place dans `AGENT_DATA_DIR`
 et appelle le `main.py` de ce dépôt par chemin absolu (agent-scrum-master, qui y déléguait, est supprimé).
 
+## Init : standard + import du Studio client (défaut)
+
+Les applications sont testées avant leur installation chez le client : aucune base client n'est copiée. L'étape 4
+(Initialisation) part de l'init du Standard et du clear du client, puis ajoute à la feature d'init de chaque module
+les processus Studio du dépôt studio du client (à sa version) et la configuration qu'ils exigent, par des steps
+idempotents. Ce qui n'est pas importable reste commenté (`# TODO-STUDIO:` / `# TODO-CONFIG:`) et figure au bilan.
+Le mode « configuration copiée » (option du projet) est déprécié. Réglages : `CUCUMBER_INIT_STUDIO=0` (désactive),
+`CUCUMBER_STUDIO_IMPORT_ENDPOINT` et `CUCUMBER_STUDIO_SOURCE` (import des composants, à confirmer). Détails, décisions
+et limites : `CLAUDE.md` § 11.
+
 ## Boucle de correction autonome
 
 À la fin d'un run Jenkins lancé par l'agent (`--run-jenkins`), si des scénarios échouent **à cause de l'agent**
