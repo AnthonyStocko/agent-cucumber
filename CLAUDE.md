@@ -36,6 +36,7 @@ tools/cucumber_lock.py      verrou par client des générations (un seul process
 tools/cucumber_boucle.py    boucle de correction autonome : classement, demande, arrêt, anti-triche (0 token)
 tools/cucumber_devtool.py   client de l'API locale d'agent-dev-tool-savoye (démarrage via le superviseur)
 tools/cucumber_boucle_run.py  orchestration de la boucle (processus détaché, lancé à la fin d'un run)
+tools/cucumber_une_par_une.py  étape 5 simplifiée, « Tester tâche par tâche » : un main.py et un lot par tâche (--une-par-une)
 tools/cucumber_configuration.py  page ⚙️ Configuration : Groundcover (composant agent_socle.ihm_groundcover), filtre repris de commun.toml
 tests/                      tests unitaires (pytest) ; tests/reference/ : jeu de référence du classement
 ```
