@@ -474,10 +474,13 @@ def planned_facts(characteristics: list, combos: list, values: set) -> dict:
 # ---------------------------------------------------------------------------
 
 def analyse_effect(effect: dict, schema: str, query, rules: list = None, known: dict = None,
-                   values: set = frozenset(), since: str = "") -> dict:
+                   values: set = frozenset(), since: str = "", real_cases: bool = True) -> dict:
     """
     {effet, cas_reels, nombre, requete, determinants, regles, prevu, contradictions, non_verifie}. Contradiction :
     règle qui refuse l'effet avec les données prévues, ou donnée prévue jamais observée avec l'effet.
+    `real_cases` faux (mode « standard + import », aucune base client : la base de référence ne contient que l'init) :
+    l'absence de cas réel et les écarts statistiques sont des avertissements, jamais des contradictions ; les règles
+    restent contrôlées.
     """
     label, need = effect["entite"][0], effect["besoin"]
     entity = Entity(effect["entite"], schema, query, since)
@@ -523,11 +526,11 @@ def analyse_effect(effect: dict, schema: str, query, rules: list = None, known: 
                    f"peut-être jamais obtenu chez le client, ou spécifique non utilisé)")
         # Précondition (avant l'action testée) : le test ne peut pas l'obtenir sans cas réel ; effet produit par
         # l'action testée (le spécifique lui-même) : signalé seulement
-        (result["contradictions"] if effect.get("phase", "precondition") == "precondition"
+        (result["contradictions"] if effect.get("phase", "precondition") == "precondition" and real_cases
          else result["avertissements"]).append(missing)
     # Écart statistique (valeur prévue jamais observée avec l'effet) : contradiction pour une précondition appuyée sur
     # assez de cas réels ; sinon (effet produit par l'action testée, cas trop rares) avertissement
-    strong = result["phase"] == "precondition" and result["nombre"] >= MIN_REAL_CASES
+    strong = real_cases and result["phase"] == "precondition" and result["nombre"] >= MIN_REAL_CASES
     for item in result["determinants"]:
         value = planned.get(item["caracteristique"])
         if value and value[0] in item["jamais"]:
@@ -557,7 +560,7 @@ def recommendation(real: list, planned: dict, characteristics: list) -> list:
     return [{"valeurs": dict(key), "nombre": n} for key, n in sorted(merged.items(), key=lambda kv: -kv[1])[:3]]
 
 
-def analyse_feature(text: str, schema: str, query, since: str = "") -> list:
+def analyse_feature(text: str, schema: str, query, since: str = "", real_cases: bool = True) -> list:
     """Analyse de chaque besoin attendu par la feature (règles et profils lus une fois)."""
     effects = expected_effects(text)
     if not effects:
@@ -569,7 +572,8 @@ def analyse_feature(text: str, schema: str, query, since: str = "") -> list:
         if key in seen:
             continue
         seen.add(key)
-        out.append({**analyse_effect(effect, schema, query, rules, known, values, since), "scenario": effect["scenario"],
+        out.append({**analyse_effect(effect, schema, query, rules, known, values, since, real_cases),
+                    "scenario": effect["scenario"],
                     "ligne": effect["ligne"]})
     return out
 
@@ -608,7 +612,7 @@ def report_lines(analysis: dict) -> list:
     return lines
 
 
-def check_files(worktree: str, files: list, schema: str, query, since: str = "") -> list:
+def check_files(worktree: str, files: list, schema: str, query, since: str = "", real_cases: bool = True) -> list:
     """Erreurs de lot (avant tout run) : besoins attendus contredits par les règles ou sans cas réel."""
     import os
     if not schema:
@@ -620,7 +624,7 @@ def check_files(worktree: str, files: list, schema: str, query, since: str = "")
             continue
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        for analysis in analyse_feature(text, schema, query, since):
+        for analysis in analyse_feature(text, schema, query, since, real_cases):
             if analysis["contradictions"]:
                 errors.append(f"{rel}:{analysis['ligne']} : {CATEGORY} — " + " | ".join(analysis["contradictions"])
                               + f". Règle générale : {LESSON}. Preuve :\n" + "\n".join(report_lines(analysis)))
@@ -640,17 +644,30 @@ GUIDANCE = (
     "jamais contourné par le test.\n")
 
 
-def prompt_block(worktree: str, files: list, schema: str, query, since: str = "") -> str:
+GUIDANCE_STANDARD = (
+    "\nRÈGLES MÉTIER DU CLIENT (contrôle sans IA à chaque vérification de lot ; aucune base client : la base ne "
+    "contient que les données de l'init) :\n"
+    "- Les données de chaque test sont CRÉÉES par le test ou par l'init (Background, endpoints REST du Standard) : "
+    "aucun cas réel n'est à chercher en base.\n"
+    "- Pour chaque effet attendu AVANT l'action testée (besoin d'une UP / OP / UE, statut…), les données créées "
+    "satisfont les règles du client ci-dessous (expressions de la version active) ; cite la règle en commentaire.\n"
+    "- Un test du Standard sert de modèle de steps et d'enchaînement, jamais de modèle de données : ses données sont "
+    "réévaluées contre les règles du client.\n"
+    "- Une règle du client qui contredit le ticket ou sa propre description est un constat (défaut produit probable), "
+    "jamais contourné par le test.\n")
+
+
+def prompt_block(worktree: str, files: list, schema: str, query, since: str = "", real_cases: bool = True) -> str:
     """Bloc des prompts : consignes, puis analyse des features existantes du lot (cas réels, règles, contradictions)."""
     import os
-    lines = [GUIDANCE]
+    lines = [GUIDANCE if real_cases else GUIDANCE_STANDARD]
     for rel in files or []:
         path = os.path.join(worktree, *rel.split("/"))
         if not rel.endswith(".feature") or not os.path.exists(path) or not schema:
             continue
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        for analysis in analyse_feature(text, schema, query, since):
+        for analysis in analyse_feature(text, schema, query, since, real_cases):
             lines.append(f"{rel} :")
             lines += report_lines(analysis)
     return "\n".join(lines) + "\n"

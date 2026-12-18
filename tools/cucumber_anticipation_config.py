@@ -1,6 +1,8 @@
 """
-Analyse statique d'anticipation, point 1.c : configuration de la copie de référence (base des tests), 0 token, sans
-run, tous clients, sans valeur en dur.
+Analyse statique d'anticipation, point 1.c : configuration de la base des tests (copie de référence en configuration
+copiée ; en mode « standard + import », Standard et ce que la feature d'init du client a créé), 0 token, sans run,
+tous clients, sans valeur en dur. Remède d'une anomalie : la corriger là d'où vient la configuration (« dans la
+configuration des tests » : feature d'init du client, ou copie en configuration copiée).
 
 1. Branchements vers des services externes : colonnes d'adresse, d'hôte, d'URL, de file, d'imprimante… des tables
    de configuration dont une valeur ressemble à une adresse (hors localhost). Seul l'hôte est gardé, jamais un
@@ -14,7 +16,7 @@ run, tous clients, sans valeur en dur.
    - clés de processus ou d'action (menus, événements, paramètres…) : processus Studio déployé, fork du client ou
      Standard à la version (résolution de l'analyse 1.a).
 
-Chaque anomalie est un « risque d'environnement » : la copie est incohérente avec la version testée, le test qui
+Chaque anomalie est un « risque d'environnement » : la configuration des tests est incohérente avec la version testée, le test qui
 traverse ce paramétrage échouera pour une raison étrangère au spécifique.
 """
 import re
@@ -189,8 +191,8 @@ def check_enum_columns(db: Schema) -> list:
         out.append(anomaly(f"valeur « {value} » de {table}.{column} absente de l'énumération {column}", "",
                            f"{table}.{column}", 0,
                            "le paramétrage qui la lit échoue ou est ignoré : scénario faux ou en erreur",
-                           f"corriger la valeur dans la copie (init de la configuration copiée) ou ajouter « {value} » "
-                           f"à {column}", ENVIRONMENT, "aucune clé étrangère sur cette colonne", value))
+                           f"corriger la valeur dans la configuration des tests (feature d'init du client) ou "
+                           f"ajouter « {value} » à {column}", ENVIRONMENT, "aucune clé étrangère sur cette colonne", value))
     return out
 
 
@@ -219,7 +221,8 @@ def check_parameters(db: Schema, declarations) -> tuple:
                 anomalies.append(anomaly(f"paramètre {name} = « {value} » absent de l'énumération "
                                          f"{enum_class.rsplit('.', 1)[-1]}", "", where, 0,
                                          "le Standard rejette ou ignore ce paramètre : comportement imprévisible",
-                                         "corriger la valeur du paramètre dans la copie", ENVIRONMENT,
+                                         "corriger la valeur du paramètre dans la configuration des tests "
+                                         "(feature d'init du client)", ENVIRONMENT,
                                          f"valeurs déclarées : {', '.join(sorted(declared)[:8])}", value))
             continue
         items = [v.strip() for v in value.split(",") if v.strip()]
@@ -242,7 +245,8 @@ def check_parameters(db: Schema, declarations) -> tuple:
             anomalies.append(anomaly(f"paramètre {name} : code(s) {', '.join(missing)} absent(s) de "
                                      f"{' / '.join(tables)}", "", where, 0,
                                      "le traitement qui lit cette liste ne retrouve pas ces objets",
-                                     "corriger la liste dans la copie ou créer les objets", ENVIRONMENT,
+                                     "corriger la liste dans la configuration des tests ou créer les objets "
+                                     "(feature d'init du client)", ENVIRONMENT,
                                      f"table(s) {', '.join(tables)}", ", ".join(missing)))
     return anomalies, unverified
 
@@ -346,7 +350,8 @@ def _component_anomaly(key: str, where: str, component_exists, unverified: dict)
     if state == "absent":
         return [anomaly(f"composant {key} référencé par {where} absent de la version testée", key, where, 0,
                         "l'appel échoue (« component not found ») : le scénario qui passe par ce paramétrage échoue",
-                        "déployer le composant (Studio ou fork) ou corriger la référence dans la copie", ENVIRONMENT,
+                        "déployer le composant (import Studio de l'init ou fork) ou corriger la référence dans "
+                        "la configuration des tests", ENVIRONMENT,
                         proof, key)]
     if state != "ok":
         unverified.setdefault(key, proof or "composant non résolu")

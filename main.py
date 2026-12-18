@@ -81,6 +81,7 @@ from agent_socle import (bitbucket_std,
     skills)
 from agent_socle.jira_cli import attach_files, create_or_get_issue
 from tools import cucumber_java21, cucumber_repo_setup, cucumber_simple, cucumber_simple_init
+from tools import cucumber_init_studio
 from tools import cucumber_agent_defects, cucumber_boucle_run, cucumber_une_par_une, cucumber_configuration, cucumber_working_memory, cucumber_data_isolation
 from agent_socle import jira_guard, odatio_docs
 from agent_socle.chemins import DATA_DIR
@@ -538,6 +539,13 @@ def main():
         if not args.client_name:
             parser.error("Nom du client inconnu : passez --client-name ou --client-repo")
         args.issue = args.issue or cucumber_tools.work_id(args.client_name)
+        # Mode « standard + import » (défaut) : réglages qui supposaient une base client ramenés à leur défaut sans
+        # copie, sauf réglage explicite (CLAUDE.md § 11)
+        mode_defaults = cucumber_copied_config.apply_mode_defaults(
+            cucumber_profile.effective_profile(cucumber_profile.load_profile(args.client_name)))
+        if mode_defaults:
+            print("[MODE] Init standard (sans base client) : "
+                  + ", ".join(f"{k}={v}" for k, v in sorted(mode_defaults.items())))
         # Filtre des logs groundcover : à défaut du .env, celui de l'application dans commun.toml du manager
         if cucumber_configuration.appliquer_filtre(args.client_name):
             print(f"[LOGS] Filtre groundcover de l'application {args.client_name} (commun.toml) : "
@@ -1192,10 +1200,12 @@ def business_rules_block(profile: dict, worktree: str, files: list = ()) -> str:
         return ""
     try:
         return cucumber_business_rules.prompt_block(worktree, list(files or []), schema,
-                                                    cucumber_copied_config.copy_rows, since)
+                                                    cucumber_copied_config.copy_rows, since,
+                                                    cucumber_copied_config.active(profile))
     except Exception as e:  # noqa: BLE001 - base illisible : consignes seules
         print(f"[RÈGLES MÉTIER] Analyse impossible ({str(e)[:160]}) : consignes seules.")
-        return cucumber_business_rules.GUIDANCE
+        return (cucumber_business_rules.GUIDANCE if cucumber_copied_config.active(profile)
+                else cucumber_business_rules.GUIDANCE_STANDARD)
 
 
 def business_rules_errors(profile: dict, worktree: str, files: list) -> list:
@@ -1204,7 +1214,9 @@ def business_rules_errors(profile: dict, worktree: str, files: list) -> list:
     if not schema:
         return []
     try:
-        return cucumber_business_rules.check_files(worktree, files, schema, cucumber_copied_config.copy_rows, since)
+        # Cas réels exigés seulement en configuration copiée (base du client) ; en init standard, règles seules
+        return cucumber_business_rules.check_files(worktree, files, schema, cucumber_copied_config.copy_rows, since,
+                                                   cucumber_copied_config.active(profile))
     except Exception as e:  # noqa: BLE001
         print(f"[RÈGLES MÉTIER] Contrôle impossible ({str(e)[:160]}).")
         return []
@@ -5101,7 +5113,7 @@ def copied_init_plan(client: str, worktree: str, plan: dict) -> dict:
 
 def _simple_init_plan(client: str, worktree: str, cucumber_std_dir: str, version: str, tested: list,
                       excluded: set, profile: dict, decision: dict, force_copy=(), version_ref: str = "",
-                      std_files=None, copy_files=()) -> dict:
+                      std_files=None, copy_files=(), studio_modules=()) -> dict:
     """
     Plan de l'étape 4 sur le worktree de l'agent (branche de la version + ses commits) : {"present" {rel: texte} des
     inits des modules testés, "complements" {rel: texte} (99-Complements-initialisation*, à part), "standard"
@@ -5111,7 +5123,9 @@ def _simple_init_plan(client: str, worktree: str, cucumber_std_dir: str, version
     init écrite par l'agent (absente de cette branche) est régénérée, ses fichiers devenus inutiles retirés
     (« deletions »). `std_files()` : step du projet qui charge les fichiers de données du Standard ({"chemin",
     "texte"} ou {"erreur"}) : la copie adaptée n'embarque alors AUCUN fichier de données ; `copy_files` : modules
-    dont les fichiers du Standard sont illisibles à l'exécution (copiés, comme avant).
+    dont les fichiers du Standard sont illisibles à l'exécution (copiés, comme avant). `studio_modules` : modules
+    dont l'init reçoit les composants Studio et la configuration du client (cucumber_init_studio) : l'init du
+    Standard ne peut pas y être lancée telle quelle.
     """
     library = cucumber_checks.library_version(worktree)
     std = cucumber_init.std_init_files(cucumber_std_dir) if cucumber_std_dir else {}
@@ -5145,7 +5159,8 @@ def _simple_init_plan(client: str, worktree: str, cucumber_std_dir: str, version
             raw = {rel: _read_text(os.path.join(cucumber_std_dir, *rel.split("/")))
                    for rel in std[module] if rel.endswith(".feature")}
             why = ("le job n'exécute pas l'init du Standard (aucun scénario au dernier run)" if module in force_copy
-                   else _std_init_usable(raw, decision, profile, excluded, snapshots))
+                   else _std_init_usable(raw, decision, profile, excluded, snapshots)
+                   or ("processus Studio et configuration du client à importer" if module in studio_modules else ""))
             segment = cucumber_tools.java_package_segment(client)
             folders = tuple(f"{cucumber_init.RESOURCES_DIR}/{kind}/{segment}/{cucumber_init.INIT_DIR}/{module}/"
                             for kind in ("features", "files"))
@@ -5375,6 +5390,173 @@ def simple_init_std_files_step(client: str, worktree: str, cucumber_std_dir: str
         return {"erreur": "; ".join((INIT_REMAINING.get(label) or [])[:1] or errors[:1])}
     cucumber_tools._write_json(cache, {"version": key, "texte": text})
     return {"chemin": rel, "texte": text}
+
+
+def simple_init_studio(client: str, worktree: str, client_root: str, cucumber_std_dir: str, profile: dict,
+                       tested: list, helpers: dict = None) -> dict:
+    """
+    Mode « standard + import » (CLAUDE.md § 11, cucumber_init_studio) : composants du dépôt studio du client à sa
+    version et configuration qu'ils exigent, à créer par la feature d'init. Renvoie {} si désactivé ou sans dépôt
+    studio ; sinon {"plan", "modules", "config_todo", "studio_todo", "java", "remarques"}. La classe des steps est
+    écrite par un appel Claude borné (prompts/cucumber_init_studio.md), contrôlée en Python puis compilée, gardée en
+    cache tant que les steps attendus ne changent pas ; le worktree est laissé tel quel (livrée par le plan).
+    """
+    if not cucumber_init_studio.enabled():
+        return {}
+    helpers = helpers or {}
+    repos = cucumber_tools.git_repos(client_root) if client_root and os.path.isdir(client_root) else {}
+    studios = cucumber_init_studio.studio_repos(repos, cucumber_tools.client_ref)
+    if not studios:
+        return {"remarques": ["Studio : aucun dépôt studio du client (export.metadata) dans " + (client_root or "?")]}
+    components = []
+    for name, (path, ref) in studios.items():
+        components += cucumber_init_studio.read_studio(path, ref, name)
+    ref = ((profile.get("version_client") or {}).get("deduction") or {}).get("ref_client") or ""
+    app_repos = {n: p for n, p in repos.items() if n not in studios}
+    missing = cucumber_init_studio.missing_components(app_repos, f"origin/{ref}" if ref and "/" not in ref else ref) \
+        if ref else set()
+    plan = cucumber_init_studio.plan(components, missing)
+    # Modules qui reçoivent un bloc : composants importés, configuration, composants écartés (lignes TODO gardées)
+    modules = ({c["module"] for c in plan["composants"] + plan["configuration"]}
+               | {cucumber_init_studio.module_of(e["nom"]) for e in plan["exclus"]}) & set(tested)
+    remarks = [f"Studio : {', '.join(f'{n}@{r}' for n, (_p, r) in studios.items())} — {len(plan['composants'])} "
+               f"composant(s) importable(s), {len(plan['exclus'])} écarté(s), {len(plan['configuration'])} "
+               f"configuration(s) exigée(s)"]
+    remarks += [f"Studio : {e['cle']} non importé — {e['raison']}" for e in plan["exclus"][:20]]
+    endpoint, source = cucumber_init_studio.import_endpoint(), cucumber_init_studio.studio_source()
+    studio_todo = (cucumber_init_studio.NO_ENDPOINT if not endpoint else
+                   cucumber_init_studio.NO_SOURCE if not source else "")
+    expected = cucumber_init_studio.expected_expressions(plan, client, with_studio=not studio_todo)
+    result = {"plan": plan, "modules": modules, "config_todo": {}, "studio_todo": studio_todo, "java": {},
+              "remarques": remarks}
+    if not expected:
+        return result
+    written = helpers["studio_java"](worktree, plan, expected) if "studio_java" in helpers else \
+        simple_init_studio_java(client, worktree, cucumber_std_dir, profile, plan, expected, endpoint, source,
+                                not studio_todo)
+    if written.get("erreur"):
+        reason = f"steps non livrés ({written['erreur'][:200]})"
+        result["config_todo"] = {(c["categorie"], c["code"]): reason for c in plan["configuration"]}
+        result["studio_todo"] = studio_todo or f"step d'import non livré ({written['erreur'][:200]})"
+        return result
+    result["java"] = {"chemin": written["chemin"], "texte": written["texte"]}
+    result["config_todo"] = cucumber_init_studio.remaining_todo(plan, written.get("restantes") or [])
+    if not studio_todo and any(r.startswith("composant") for r in written.get("restantes") or []):
+        result["studio_todo"] = "import non livré : " + next(r for r in written["restantes"]
+                                                              if r.startswith("composant"))[:200]
+    return result
+
+
+def simple_init_studio_java(client: str, worktree: str, cucumber_std_dir: str, profile: dict, plan: dict,
+                            expected: list, endpoint: str, source: str, with_studio: bool) -> dict:
+    """
+    Classe des steps Studio écrite par Claude ({"chemin", "texte", "restantes"} ou {"erreur"}), en cache tant que
+    les steps attendus, l'endpoint et le prompt sont les mêmes.
+    """
+    import hashlib
+    rel = cucumber_init_studio.java_path(client)
+    cache = os.path.join(cucumber_tools.cache_dir(client), "init_studio_step.json")
+    key = hashlib.sha1(json.dumps([expected, [(c["categorie"], c["code"]) for c in plan["configuration"]],
+                                   endpoint, source, cucumber_init_studio.PROMPT_VERSION]).encode()).hexdigest()
+    std_expressions = cucumber_versions.std_snapshot(cucumber_std_dir, "HEAD")["steps"] if cucumber_std_dir else []
+    saved = cucumber_tools._read_json(cache, {}) or {}
+    if saved.get("cle") == key and saved.get("texte") and not cucumber_init_studio.check_java(
+            saved["texte"], expected, std_expressions, endpoint if with_studio else ""):
+        return {"chemin": rel, "texte": saved["texte"], "restantes": saved.get("restantes") or []}
+    if not cucumber_std_dir:
+        return {"erreur": "Cucumber Standard local introuvable"}
+    xml_dir = os.path.join(cucumber_tools.cache_dir(client), "init_studio_xml")
+    shutil.rmtree(xml_dir, ignore_errors=True)
+    xml_paths = {}
+    for item in plan["composants"]:
+        target = os.path.join(xml_dir, item["nom"], "customized.xml")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(item["xml"])
+        xml_paths[item["cle"]] = target
+    configuration = "\n".join(
+        f"- « {cucumber_init_studio.config_expression(client, c['categorie'])} » avec \"{c['code']}\" "
+        f"({c['categorie']}{' de ' + c['entite'] if c.get('entite') else ''}) : "
+        + " ; ".join(f"'{xml_paths.get(k, k)}' ligne {n}" for k, n in c["exige_par"][:3])
+        for c in plan["configuration"]) or "aucun"
+    if with_studio:
+        studio = (f"Une méthode « {cucumber_init_studio.studio_expression(client)} » : importe le composant nommé "
+                  f"par le paramètre par l'endpoint REST confirmé « {endpoint} », à partir de ses fichiers "
+                  f"(export.metadata pour kind, originKey, description et commentaire ; customized.xml, "
+                  f"customized.json, original.xml, original.json du dossier du composant) lus pendant le run depuis "
+                  f"« {source} ». Lis d'abord le composant installé : déjà présent avec le même customized.xml, rien "
+                  f"à faire. Un refus de l'import (dépendance non installée, Standard d'origine absent) fait échouer "
+                  f"le step avec le message de l'application. Composants appelés, dans l'ordre : "
+                  + ", ".join(c["nom"] for c in plan["composants"]) + ".")
+    else:
+        studio = "Aucun : l'import des composants Studio n'est pas à écrire (lignes commentées sous TODO-STUDIO)."
+    path = os.path.join(worktree, *rel.split("/"))
+    before = _read_text(path) if os.path.exists(path) else None
+    if before is not None:
+        os.remove(path)
+    std_java = cucumber_tools.standard_java_catalogue(cucumber_std_dir, profile.get("server_version", ""))
+    clear_java = os.path.join(worktree, *cucumber_init.clear_step_path(client).split("/"))
+    values = {"client_name": client, "worktree": worktree, "java_path": path,
+              "package": f"cucumber.features.{cucumber_tools.java_package_segment(client)}",
+              "clear_step_java": clear_java if os.path.exists(clear_java) else "aucun",
+              "java_std": std_java["java_std"], "steps_example": std_java["steps_example"] or "aucune",
+              "studio_titre": " ET L'IMPORT DE CES PROCESSUS" if with_studio else "",
+              "configuration": configuration, "studio": studio}
+    label = "Steps Studio de l'init"
+    errors = write_init_steps(client, worktree, "cucumber_init_studio", values,
+                              lambda: cucumber_init_studio.check_java(_read_text(path) if os.path.exists(path) else "",
+                                                                      expected, std_expressions,
+                                                                      endpoint if with_studio else ""),
+                              init_features(worktree), cucumber_std_dir, label, "cucumber-init-studio")
+    text = _read_text(path) if os.path.exists(path) else ""
+    if before is None:
+        if os.path.exists(path):
+            os.remove(path)
+    else:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(before)
+    remaining = list(INIT_REMAINING.get(label) or [])
+    if errors:
+        return {"erreur": "; ".join(remaining[:1] or errors[:1])}
+    cucumber_tools._write_json(cache, {"cle": key, "texte": text, "restantes": remaining})
+    return {"chemin": rel, "texte": text, "restantes": remaining}
+
+
+def apply_init_studio(client: str, worktree: str, plan: dict, studio: dict, tested: list) -> dict:
+    """
+    Bloc de cucumber_init_studio inséré (ou remplacé) dans chaque feature d'init des modules testés du plan de
+    l'étape 4 ; classe des steps Studio ajoutée aux changements. Une feature déjà à jour ne change pas.
+    """
+    if not studio.get("plan"):
+        plan.setdefault("remarks", []).extend(studio.get("remarques") or [])
+        return plan
+    changes = plan.setdefault("changes", {})
+    touched = 0
+    for rel, text in {**plan.get("present", {}), **changes}.items():
+        if not rel.endswith(".feature") or cucumber_init_fix.is_complements(rel):
+            continue
+        current = changes.get(rel, text)
+        module = _module_of_init(rel, current, set(tested))
+        indent, eol = cucumber_init_studio.indent_eol(current)
+        block = cucumber_init_studio.feature_lines(studio["plan"], client, module, indent, eol,
+                                                   studio.get("config_todo"), studio.get("studio_todo", ""))
+        updated = cucumber_init_studio.insert_block(current, block)
+        if updated == _read_text(os.path.join(worktree, *rel.split("/"))):
+            # Déjà à jour dans le dépôt (feature de l'agent régénérée puis bloc remis) : aucun changement
+            changes.pop(rel, None)
+        elif updated != current or rel in changes:
+            changes[rel] = updated
+            touched += updated != current
+    java = studio.get("java") or {}
+    if java.get("texte") and _read_text(os.path.join(worktree, *java["chemin"].split("/"))) != java["texte"]:
+        changes[java["chemin"]] = java["texte"]
+    if touched:
+        plan.setdefault("reasons", []).append(
+            f"{touched} feature(s) d'init : {cucumber_init_studio.summary(studio['plan'], studio.get('config_todo'), studio.get('studio_todo', ''))}")
+    plan.setdefault("remarks", []).extend(studio.get("remarques") or [])
+    plan["studio"] = cucumber_init_studio.findings(studio["plan"], studio.get("config_todo"),
+                                                   studio.get("studio_todo", ""))
+    return plan
 
 
 def simple_init_complement_findings(client: str, worktree: str, plan: dict, profile: dict) -> list:
@@ -5614,12 +5796,34 @@ def run_simple_init(client: str, client_root: str, cucumber_std_dir: str, std_ro
                                                          (last.get("detail") or {}).get("echec_fichiers_standard", "")))
         return step_cache
 
+    studio_cache = {}
+
+    def studio() -> dict:
+        """Mode « standard + import » (CLAUDE.md § 11) : calculé une fois par init, jamais en configuration copiée."""
+        if not studio_cache:
+            studio_cache.update(simple_init_studio(client, worktree, client_root, cucumber_std_dir, profile, tested,
+                                                   h) or {"desactive": True})
+        return studio_cache
+
     def make_plan() -> dict:
+        if copied:
+            built = _simple_init_plan(client, worktree, cucumber_std_dir, version, tested, excluded, profile,
+                                      decision, force_copy, f"origin/{branch}", None, copy_files)
+            return copied_init_plan(client, worktree, built)
+        imported = studio()
         built = _simple_init_plan(client, worktree, cucumber_std_dir, version, tested, excluded, profile, decision,
-                                  force_copy, f"origin/{branch}", None if copied else std_files, copy_files)
-        return copied_init_plan(client, worktree, built) if copied else built
+                                  force_copy, f"origin/{branch}", std_files, copy_files,
+                                  studio_modules=imported.get("modules") or ())
+        return apply_init_studio(client, worktree, built, imported, tested)
     plan = make_plan()
     detail.update(bibliotheque=plan["library"], remarques=plan["remarks"][:30], ecarts_standard=plan["gaps"][:10])
+    if plan.get("studio") is not None:
+        # Composants et configurations non importés : constats du bilan (cucumber_bilan, section Studio)
+        detail["studio"] = plan["studio"][:50]
+        state = cucumber_tools.load_state(client)
+        state["init_studio"] = {"date": datetime.now().isoformat(timespec="seconds"), "branche": branch,
+                                "constats": plan["studio"]}
+        cucumber_tools.save_state(client, state)
 
     def write_patch() -> None:
         """Patch des commits de l'agent par rapport à la branche de la version ; supprimé s'il n'y en a plus."""

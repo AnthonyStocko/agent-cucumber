@@ -119,6 +119,14 @@ def test_effect_without_real_case_blocks_a_precondition_but_only_warns_a_result(
     assert not post["contradictions"] and any("aucun cas réel" in w for w in post["avertissements"])
 
 
+def test_standard_mode_never_blocks_on_missing_real_case(monkeypatch):
+    """Init standard (aucune base client) : l'absence de cas réel est un avertissement, jamais une contradiction."""
+    monkeypatch.setattr(br, "Entity", FakeEntity)
+    effects = br.expected_effects(FEATURE)
+    pre = br.analyse_effect(dict(effects[0], besoin="SPEC_PAIRING"), "s", None, [], {}, set(), real_cases=False)
+    assert not pre["contradictions"] and any("aucun cas réel" in w for w in pre["avertissements"])
+
+
 def test_profile_meaning_is_read_from_the_copy_or_deduced_from_the_rule():
     assert br.outcome(RULE, SORT_PROFILE, "SORT", KNOWN)[0] is True
     assert br.outcome(RULE, SORT_PROFILE, "PALLETIZE", KNOWN)[0] is False

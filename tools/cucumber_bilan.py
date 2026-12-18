@@ -219,7 +219,7 @@ def build_bilan(client_name: str, analysis: dict, state: dict) -> dict:
              "init_en_echec": analysis.get("init_en_echec") or {}, "non_analyse": analysis.get("non_analyse", ""),
              "lents": (analysis.get("durees") or {}).get("lents", []), "defauts": defects(state),
              "corriges": fixed, "desactives": disabled(state), "doutes": doubts(state), "a_corriger": to_fix(state),
-             "manuelles": manual,
+             "manuelles": manual, "init_studio": (state.get("init_studio") or {}).get("constats") or [],
              "a_prouver": analysis.get("a_prouver") or [], "diagnostics": analysis.get("diagnostics") or {},
              "decisions": cucumber_decisions.summary_lines(cucumber_decisions.load_decisions(client_name)),
              "decisions_en_attente": len(cucumber_decisions.pending(client_name)),
@@ -307,6 +307,12 @@ def bilan_markdown(bilan: dict, level: int = 2) -> str:
     lines += [f"- {f['detail']}" + (f" — {f['fichier']}" if f["fichier"] else "")
               + (f" — correction : {f['correction']}" if f["correction"] else "") + f" ({f['certitude']}, "
               f"{f['origine']})" + (f" — preuve : `{f['preuve']}`" if f["preuve"] else "") for f in fixes]
+    studio = bilan.get("init_studio") or []
+    if studio:
+        # Mode « standard + import » (cucumber_init_studio) : ce que l'init n'a pas importé, ligne TODO gardée
+        lines += ["", f"{section} Non importé par l'init (Studio et configuration du client) : {len(studio)}", ""]
+        lines += [f"- {'composant Studio' if s['type'] == 'studio_non_importe' else 'configuration'} {s['sujet']} — "
+                  f"{s['raison']}" for s in studio]
     lines += ["", f"{section} Défauts détectés dans le code spécifique ou le Studio : {len(bilan['defauts'])}", ""]
     for defect in bilan["defauts"]:
         lines += _defect_lines(defect)

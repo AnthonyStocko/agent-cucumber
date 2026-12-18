@@ -37,6 +37,7 @@ tools/cucumber_boucle.py    boucle de correction autonome : classement, demande,
 tools/cucumber_devtool.py   client de l'API locale d'agent-dev-tool-savoye (démarrage via le superviseur)
 tools/cucumber_boucle_run.py  orchestration de la boucle (processus détaché, lancé à la fin d'un run)
 tools/cucumber_une_par_une.py  étape 5 simplifiée, « Tester tâche par tâche » : un main.py et un lot par tâche (--une-par-une)
+tools/cucumber_init_studio.py  init « standard + import » : composants Studio du client et configuration exigée (§ 11)
 tools/cucumber_configuration.py  page ⚙️ Configuration : Groundcover (composant agent_socle.ihm_groundcover), filtre repris de commun.toml
 tests/                      tests unitaires (pytest) ; tests/reference/ : jeu de référence du classement
 ```
@@ -246,7 +247,44 @@ Décisions de l'étape 0 :
   `CustomProcessService.importCustomProcess` refuse un composant dont une dépendance (`action-ref`, `process-ref`,
   `execution-event-ref`) ou le Standard d'origine (`originKey`) n'est pas installé : ordre imposé (configuration →
   règles → processus appelés → processus appelants → listeners). Pas d'insertion SQL dans les tables `kis_custom_*`.
-  Rien n'est codé sur l'import Studio tant que l'endpoint n'est pas confirmé.
-- **Prémisses à revoir hors mode copie** : `validated_version` (§ 9, « version en service chez le client »),
-  axe « cas réel » de `cucumber_business_rules`, remèdes « corriger la copie » de `cucumber_anticipation_config`,
-  `align_studio_on_database` (le dépôt fera foi, contrôle « importé = dépôt » après l'init).
+
+### Mise en œuvre (`tools/cucumber_init_studio.py`, `main.simple_init_studio`, 18 décembre 2026)
+
+- **Découverte (0 token)** : dépôts du client portant un `export.metadata` à la racine, lus par git à la référence
+  de la version (`client_ref`), jamais copiés ; manifeste → kind, originKey, description, commentaire.
+- **Dépendances par nom**, comme le moteur (`KeyName.getName` : propriétaire et version retirés).
+- **Version testée** : même règle que `cucumber_hors_version.missing_components` (composant du `bundle.list` de la
+  branche principale absent de celui de la version testée). Le composant qui l'appelle, puis ses appelants, ne sont
+  pas importés ; les cycles, composants hors manifeste et surcharges sans `original.xml`/`originKey` non plus.
+- **Configuration exigée** : objets cherchés par code naturel littéral (`$<Dépôt>.findByNaturalId("X")` ;
+  `RefReportDocs` → document d'édition) et champs personnalisés (`customString1`, entité qui précède si elle
+  existe). Un step du projet par catégorie, `INIT- <Client> configuration <catégorie> {string}`.
+- **Feature d'init** : bloc délimité (`# >>> …` / `# <<< …`) après l'initialisation globale et les règles du
+  Standard, avant les fichiers du module spécifique ; remplacé à l'identique à chaque plan (jamais dupliqué). Un
+  module qui reçoit le bloc ne peut plus lancer l'init du Standard telle quelle (copie adaptée).
+- **Steps Java** : une classe `Init<Client>StudioSteps.java`, écrite par un appel Claude borné
+  (`prompts/cucumber_init_studio.md`) puis contrôlée en Python (`check_java` : expression définie une fois, absente
+  du Standard, aucune méthode vide, lecture avant création, endpoint appelé) et compilée ; en cache tant que les
+  steps attendus ne changent pas.
+- **Non importable** : ligne gardée, commentée sous `# TODO-STUDIO:` ou `# TODO-CONFIG:` avec la raison ; constat
+  `studio_non_importe` / `configuration_non_creee` (`etat.json` › `init_studio`, section du bilan).
+- **Données des lots** : `init_client.json` reprend les codes créés par les lignes actives du bloc
+  (`cucumber_init_data.studio_codes`) ; `cucumber_data_rules` et `cucumber_data_isolation` inchangés.
+- **Défauts du mode sans base client** (`cucumber_copied_config.apply_mode_defaults`, seulement si le réglage n'est
+  pas renseigné) : `CUCUMBER_VERSION_VALIDEE=0`, `CUCUMBER_STUDIO_FROM_DB=0` (le dépôt studio fait foi). Axe « cas
+  réel » de `cucumber_business_rules` non bloquant (avertissements), consignes sans cas réel ; remèdes de
+  `cucumber_anticipation_config` formulés sur la configuration des tests. Rien ne change en configuration copiée.
+- **Réglages** : `CUCUMBER_INIT_STUDIO=0` désactive ; `CUCUMBER_STUDIO_IMPORT_ENDPOINT` (endpoint confirmé) et
+  `CUCUMBER_STUDIO_SOURCE` (où le step lit les fichiers du studio pendant le run) : tant que l'un manque, les
+  composants restent sous `TODO-STUDIO`, seule la configuration est créée.
+
+### Limites connues
+
+- Endpoint d'import du Studio non confirmé ; le dépôt studio n'est ni dans le classpath ni dans le checkout du job
+  Jenkins : la source des fichiers pendant le run (`CUCUMBER_STUDIO_SOURCE`) reste à décider avec l'endpoint.
+- Configuration non référencée par un code littéral (objets cherchés par une méthode du Standard, échanges choisis à
+  l'exécution, règles métier, partenaires, paramètres, tâches planifiées du client) : non détectée.
+- `originKey` d'une version du Standard différente de celle testée : l'import peut être refusé
+  (`StandardComponentNotInstalledException`), signalé par le refus du step au run.
+- Un dépôt studio en avance sur l'application (version du client non alignée) écarte des composants : la version du
+  dépôt studio doit suivre celle de l'application.
