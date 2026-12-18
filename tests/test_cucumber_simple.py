@@ -486,7 +486,7 @@ def test_coverage_rows_classes_and_orders_features():
     assert "attendu faux" in rows[0]["resultat"]
     assert rows[1]["resultat"] == "Aucun test pour l'instant."
     assert cs.coverage_counts(rows) == {"couverte": 1, "a_corriger": 1, "non_couverte": 1, "sans_objet": 0,
-                                        "total": 3}
+                                        "non_testable": 0, "total": 3}
 
 
 def test_coverage_rows_sans_objet_task_is_not_expected():
@@ -513,6 +513,41 @@ def test_coverage_rows_ticket_with_several_tasks_green_only_when_all_green():
     rows = cs.coverage_rows(_coverage_state(), [{"id": "sp-a,sp-b", "libelle": "AB"}])
     assert rows[0]["etat"] == "a_corriger" and rows[0]["resultat"].startswith("1/2 tâche(s) verte(s)")
     assert cs.coverage_rows({}, [{"id": "sp-a", "libelle": "A"}])[0]["etat"] == "non_couverte"
+
+
+def test_coverage_rows_aligned_on_detailed_view():
+    """
+    Vue détaillée (task_states) : une tâche non testable ou hors périmètre ne bloque plus sa fonctionnalité ; une
+    tâche verte au dernier run importé compte verte ; une fonctionnalité sans tâche à tester est hors du total.
+    """
+    tasks = {"sp-a": {"etat": "vert", "scenarios": 1}, "sp-b": {"etat": "vert", "scenarios": 2},
+             "sp-n": {"etat": "non_testable", "cause": "code absent de la version testée"},
+             "sp-h": {"etat": "hors_perimetre", "cause": "module exclu"},
+             "sp-o": {"etat": "sans_objet", "cause": "seul écart, un libellé"},
+             "sp-e": {"etat": "en_attente", "cause": "couverte par « C »"}, "sp-c": {"etat": "non_couvert"},
+             "sp-x": {"etat": "vert", "scenarios": 3}}
+    features = [{"id": "sp-a,sp-n,sp-h", "libelle": "ANH"}, {"id": "sp-b", "libelle": "B"},
+                {"id": "sp-x,sp-o", "libelle": "XO"}, {"id": "sp-n,sp-o", "libelle": "NO"},
+                {"id": "sp-c,sp-e", "libelle": "CE"}, {"id": "sp-e", "libelle": "E"}]
+    rows = {r["id"]: r for r in cs.coverage_rows(_coverage_state(), features, tasks=tasks)}
+    assert rows["sp-a,sp-n,sp-h"]["etat"] == "couverte" and "2 tâche(s) non testable(s)" in rows["sp-a,sp-n,sp-h"][
+        "resultat"]
+    assert rows["sp-b"]["etat"] == "couverte"                   # lot rouge, mais vert au dernier run importé
+    assert rows["sp-x,sp-o"]["etat"] == "couverte" and rows["sp-x,sp-o"]["resultat"].startswith("3 scénario(s)")
+    assert rows["sp-n,sp-o"]["etat"] == "non_testable" and "version testée" in rows["sp-n,sp-o"]["resultat"]
+    assert rows["sp-c,sp-e"]["etat"] == "non_couverte"          # en attente : comptée, pas encore verte
+    assert rows["sp-e"]["resultat"] == "couverte par « C »"
+    counts = cs.coverage_counts(list(rows.values()))
+    assert counts["non_testable"] == 1 and counts["total"] == 5
+    # Sans la vue détaillée : comportement d'origine (lots seuls)
+    assert cs.coverage_rows(_coverage_state(), [{"id": "sp-b", "libelle": "B"}])[0]["etat"] == "a_corriger"
+
+
+def test_task_states_from_detailed_rows():
+    rows = [{"id": "sp-a", "etat": "vert", "cause": "", "scenarios": [{"id": "f::1"}, {"id": "f::1"}, {"id": "f::2"}]},
+            {"id": "sp-b", "etat": "non_testable", "cause": "bloqué", "scenarios": []}]
+    assert cs.task_states(rows) == {"sp-a": {"etat": "vert", "cause": "", "scenarios": 2},
+                                    "sp-b": {"etat": "non_testable", "cause": "bloqué", "scenarios": 0}}
 
 
 def test_coverage_rows_shared_lot_judges_each_task_on_its_own_scenarios(monkeypatch):

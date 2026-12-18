@@ -370,7 +370,7 @@ def merge_features(previous: list, current: list) -> list:
 # ---------------------------------------------------------------------------
 
 COVERAGE_STATES = {"a_corriger": "⚠️ À corriger", "non_couverte": "⭕ Non couverte", "couverte": "✅ Couverte",
-                   "sans_objet": "▫️ Sans objet"}
+                   "sans_objet": "▫️ Sans objet", "non_testable": "⛔ Non testable (version testée)"}
 
 
 def _build_number(value) -> int:
@@ -455,67 +455,105 @@ def _full_run_failure(lots: list, full_run: dict, causes: dict = None) -> tuple:
     return "", ""
 
 
-def coverage_rows(state: dict, features: list, full_run: dict = None) -> list:
+def task_states(rows: list) -> dict:
     """
-    Une ligne par fonctionnalité de l'étape 5 : {id, libelle, etat, resultat}. `etat` : « couverte » (test vert,
-    vérifié par exécution), « a_corriger » (test écrit mais pas vert) ou « non_couverte » (aucun test écrit). Même
-    règle que la relance de main.py (cucumber_tools.mark_reprise : dernier lot écrit, vert selon lot_green), pour
-    qu'une fonctionnalité affichée « à corriger » soit bien reprise quand on la lance. Une fonctionnalité verte dont un
-    scénario échoue au dernier run complet (`full_run`, last_full_run) plus récent que ses lots passe « à corriger »,
-    sauf si cet échec est une cause commune du run (common_causes) : elle reste couverte et la cause est signalée.
-    Une tâche SANS OBJET prouvée par son dernier résultat (cucumber_tools.sans_objet_proof : aucun comportement
-    propre) n'est pas attendue : elle ne rend pas sa fonctionnalité « à corriger » ni « non couverte » ; une fonctionnalité dont
-    toutes les tâches sont sans objet est « sans_objet », hors du total (coverage_counts).
-    Ordre : à corriger, puis non couvertes, puis couvertes, puis sans objet ; ordre de `features` conservé dans chaque
-    groupe.
+    État de chaque tâche dans la vue détaillée (cucumber_coverage.coverage_rows) : {id: {etat, cause, scenarios}}.
+    `vert` = scénarios actifs verts au dernier run importé (tests de l'agent ou tests existants rattachés).
+    """
+    return {r["id"]: {"etat": r["etat"], "cause": r.get("cause") or "",
+                      "scenarios": len({s["id"] for s in r.get("scenarios") or []})} for r in rows or []}
+
+
+# États de la vue détaillée qui ne comptent pas dans leur fonctionnalité : rien à tester sur la version testée
+_NOT_COUNTED = ("non_testable", "hors_perimetre")
+
+
+def coverage_rows(state: dict, features: list, full_run: dict = None, tasks: dict = None) -> list:
+    """
+    Une ligne par fonctionnalité de l'étape 5 : {id, libelle, etat, resultat}. `etat` : « couverte » (toutes ses
+    tâches comptées sont vertes), « a_corriger » (un test existe mais une tâche n'est pas verte), « non_couverte »
+    (aucun test écrit), « sans_objet » ou « non_testable » (aucune tâche à tester sur la version testée : hors du
+    total, coverage_counts).
+    Tâche verte : son dernier lot écrit est vert (même règle que la relance de main.py, cucumber_tools.mark_reprise :
+    lot_green), OU elle est verte dans la vue détaillée (`tasks`, task_states : scénarios verts au dernier run
+    importé, tests existants rattachés compris). Une fonctionnalité verte par ses lots dont un scénario échoue au
+    dernier run complet (`full_run`, last_full_run) plus récent passe « à corriger », sauf cause commune du run
+    (common_causes) : elle reste couverte et la cause est signalée.
+    Tâches NON COMPTÉES dans leur fonctionnalité (même règle que la vue détaillée) : sans objet prouvé
+    (cucumber_tools.sans_objet_proof ou état « sans_objet » de `tasks`), non testable aujourd'hui (code absent de la
+    version testée, blocage prouvé) ou hors périmètre. Une tâche couverte par une autre (« en_attente ») reste comptée :
+    elle passe verte avec la tâche qui la couvre.
+    Ordre : à corriger, non couvertes, couvertes, sans objet, non testables ; ordre de `features` conservé dans
+    chaque groupe.
     """
     from tools import cucumber_tools
+    tasks = tasks or {}
     causes = common_causes(full_run)
     results = cucumber_tools.latest_results(state or {})
     rows = []
     for feature in features or []:
         ids = [i for i in feature["id"].split(",") if i]
         row = {"id": feature["id"], "libelle": feature["libelle"]}
+        task = lambda i: tasks.get(i) or {}  # noqa: E731
         # Résultat propre de la tâche : un lot partagé avec une autre tâche a pu écrire des fichiers pour celle-ci
-        proofs = {i: cucumber_tools.sans_objet_proof(results.get(i)) for i in ids}
-        if ids and all(proofs.get(i) for i in ids):
-            rows.append({**row, "etat": "sans_objet", "resultat": "Sans objet (aucun comportement propre à tester) : "
-                                                                  + proofs[ids[0]]})
+        proofs = {i: cucumber_tools.sans_objet_proof(results.get(i))
+                  or (task(i).get("cause") or "aucun comportement propre" if task(i).get("etat") == "sans_objet"
+                      else "") for i in ids}
+        blocked = {i: task(i).get("cause") or task(i).get("etat") for i in ids
+                   if not proofs[i] and task(i).get("etat") in _NOT_COUNTED}
+        if ids and all(proofs[i] or i in blocked for i in ids):
+            if not blocked:
+                rows.append({**row, "etat": "sans_objet", "resultat": "Sans objet (aucun comportement propre à "
+                                                                      "tester) : " + proofs[ids[0]]})
+            else:
+                first = next(i for i in ids if i in blocked)
+                rows.append({**row, "etat": "non_testable",
+                             "resultat": "Non testable sur la version testée : " + str(blocked[first])})
             continue
-        ids = [i for i in ids if not proofs.get(i)]
+        left = len(ids) - len([i for i in ids if not proofs[i] and i not in blocked])
+        aside = (f" ({left} tâche(s) non testable(s) ou sans objet non comptée(s).)" if left else "")
+        ids = [i for i in ids if not proofs[i] and i not in blocked]
+        run_green = {i for i in ids if task(i).get("etat") == "vert"}
         lots = {i: cucumber_tools.latest_written_lot(state or {}, i) for i in ids}
-        if not any(lots.values()):
-            rows.append({**row, "etat": "non_couverte", "resultat": "Aucun test pour l'instant."})
+        if not any(lots.values()) and not run_green:
+            waiting = next((task(i)["cause"] for i in ids if task(i).get("etat") == "en_attente"
+                            and task(i).get("cause") and len(ids) == 1), "")
+            rows.append({**row, "etat": "non_couverte", "resultat": (waiting or "Aucun test pour l'instant.") + aside})
             continue
-        red = [i for i in ids if not (lots[i] and cucumber_tools.lot_green(lots[i], i))]
-        failure, note = ("", "") if red else _full_run_failure([lot for lot in lots.values() if lot], full_run,
-                                                                causes)
+        red = [i for i in ids if i not in run_green and not (lots[i] and cucumber_tools.lot_green(lots[i], i))]
+        checked = [lots[i] for i in ids if lots[i] and i not in run_green]
+        failure, note = ("", "") if red or not checked else _full_run_failure(checked, full_run, causes)
         if failure:
             # Lot vert pour main.py (--reprise ne le relancerait pas) : corrigé depuis cet import (--from-import)
-            rows.append({**row, "etat": "a_corriger", "resultat": failure, "import": full_run["numero"]})
+            rows.append({**row, "etat": "a_corriger", "resultat": failure + aside, "import": full_run["numero"]})
             continue
         if not red:
-            scenarios = {(lot["numero"], k) for i, lot in lots.items() if lot
+            scenarios = {(lot["numero"], k) for i, lot in lots.items() if lot and i not in run_green
                          for k in cucumber_tools.spec_lot_tags(lot, i)}
+            count = len(scenarios) + sum(task(i).get("scenarios") or 0 for i in run_green)
             rows.append({**row, "etat": "couverte",
-                         "resultat": f"{len(scenarios)} scénario(s) vert(s), vérifié(s) par exécution."
-                                     + (f" {note}" if note else "")})
+                         "resultat": f"{count} scénario(s) vert(s), vérifié(s) par exécution."
+                                     + (f" {note}" if note else "") + aside})
             continue
-        detail = feature_result(state, red[0]) if lots[red[0]] else {"vert": False,
-                                                                     "resultat": "Aucun test pour cette tâche."}
+        if task(red[0]).get("etat") == "en_attente":
+            detail = {"vert": False, "resultat": task(red[0]).get("cause") or "Couverte par une autre tâche."}
+        elif lots[red[0]]:
+            detail = feature_result(state, red[0])
+        else:
+            detail = {"vert": False, "resultat": "Aucun test pour cette tâche."}
         why = ("Scénarios verts, mais le nettoyage n'est pas encore prouvé (deux runs sans restauration)."
                if detail["vert"] else detail["resultat"])
         prefix = f"{len(ids) - len(red)}/{len(ids)} tâche(s) verte(s) — " if len(ids) > 1 else ""
-        rows.append({**row, "etat": "a_corriger", "resultat": prefix + why})
+        rows.append({**row, "etat": "a_corriger", "resultat": prefix + why + aside})
     order = list(COVERAGE_STATES)
     return sorted(rows, key=lambda r: order.index(r["etat"]))
 
 
 def coverage_counts(rows: list) -> dict:
-    """Nombre de fonctionnalités par état : {couverte, a_corriger, non_couverte, sans_objet, total} ; total hors
-    sans objet."""
+    """Nombre de fonctionnalités par état : {couverte, a_corriger, non_couverte, sans_objet, non_testable, total} ;
+    total hors sans objet et non testables (rien à tester sur la version testée)."""
     counts = {key: sum(1 for r in rows if r["etat"] == key) for key in COVERAGE_STATES}
-    return {**counts, "total": len(rows) - counts["sans_objet"]}
+    return {**counts, "total": len(rows) - counts["sans_objet"] - counts["non_testable"]}
 
 
 # Schéma des runs Jenkins attribué à chaque build : le job prend un slot libre du pool (« Build running on slot N »)

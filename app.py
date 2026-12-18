@@ -1690,7 +1690,9 @@ def render_coverage(client: str, features: list, risky: dict, disabled: bool) ->
     if message:
         st.success(f"Dernière exécution terminée — {message}", icon=":material/task_alt:")
     full_run = cucumber_simple.last_full_run(client)
-    rows = cucumber_simple.coverage_rows(cucumber_tools.load_state(client), features, full_run)
+    # États par tâche de la vue détaillée : vert au dernier run (tests existants compris), non testable, sans objet
+    tasks = cucumber_simple.task_states(cucumber_coverage.coverage_rows(client, cucumber_tools.load_inventory(client)))
+    rows = cucumber_simple.coverage_rows(cucumber_tools.load_state(client), features, full_run, tasks)
     counts = cucumber_simple.coverage_counts(rows)
     col_ok, col_fix, col_none = st.columns(3)
     col_ok.metric("✅ Couvertes", counts["couverte"])
@@ -1699,6 +1701,10 @@ def render_coverage(client: str, features: list, risky: dict, disabled: bool) ->
     share = counts["couverte"] / counts["total"] if counts["total"] else 0
     st.progress(share, text=f"{counts['couverte']} fonctionnalité(s) couverte(s) sur {counts['total']} "
                             f"({share:.0%})")
+    if counts["sans_objet"] or counts["non_testable"]:
+        st.caption(f"Hors du total : {counts['sans_objet']} sans objet, {counts['non_testable']} non testable(s) sur la "
+                   f"version testée. Dans une fonctionnalité, les tâches non testables ou sans objet ne sont pas "
+                   f"comptées ; une tâche verte au dernier run importé compte comme verte.")
     if full_run:
         st.caption(f"Tient compte du dernier run complet : [build {full_run['build']}]({full_run['url']}).")
         for cause in cucumber_simple.common_causes(full_run).values():
